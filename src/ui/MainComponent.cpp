@@ -76,6 +76,7 @@ MainComponent::MainComponent (WorkerLocation location,
         {
             playback->deviceStatusChanged();
             songPanel.getTransport().refresh();
+            updateActionsAllowed();
         };
         playback->onChanged = [this] { songPanel.getTransport().refresh(); };
         playback->deviceStatusChanged(); // the device may have started before this window
@@ -287,10 +288,15 @@ void MainComponent::updateActionsAllowed()
     importPanel.setImportAllowed (idle && readiness.isReady());
     importPanel.setOpenAllowed (idle);
 
-    // Diagnostics describe an open song. Without one, they only help when the worker is not ready.
+    // Diagnostics describe an open song or a problem; with neither there is nothing to report.
     const bool songOpen = session != nullptr && session->openSong().has_value();
     const bool workerFailed = ! readiness.isReady() && readiness.state != Readiness::State::checking;
-    exportButton.setEnabled (songOpen || workerFailed);
+    const bool sessionFailed = session == nullptr || session->status().state == SessionState::failed;
+    const auto deviceState =
+        audio != nullptr ? audio->devices().getStatus().state : audio::DeviceStatus::State::running;
+    const bool deviceFailed =
+        deviceState == audio::DeviceStatus::State::lost || deviceState == audio::DeviceStatus::State::failed;
+    exportButton.setEnabled (songOpen || workerFailed || sessionFailed || deviceFailed);
 }
 
 void MainComponent::chooseSourceFile()
