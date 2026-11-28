@@ -292,9 +292,11 @@ private:
             song.entry.song->source.sizeBytes = identity.fingerprint.sizeBytes;
             rig.controller.setSong (song);
             expect (rig.pumpUntilState (PlaybackState::ready));
-            expect (rig.controller.view().original.kind == OriginalAvailability::Kind::unusable);
-            expect (rig.controller.view().original.reason.contains ("250 samples"),
-                    rig.controller.view().original.reason);
+            const auto original = rig.controller.view().original;
+            expect (original.kind == OriginalAvailability::Kind::misaligned);
+            expect (original.reason.contains ("250 samples"), original.reason);
+            // The original is the right file, so the text points at the stems, not at locating another.
+            expect (TransportBar::describeOriginal (original).contains ("Verify"));
         }
     }
 
@@ -316,6 +318,30 @@ private:
             expect (TransportBar::describeState (view).startsWith ("Cannot play"));
             rig.controller.play();
             expect (! rig.engine.isPlaying());
+        }
+
+        beginTest ("PlaybackController: a truncated stem with an intact header fails the load");
+        {
+            Package package;
+            auto song = package.open();
+            const auto drums = package.directory.getChildFile ("drums.wav");
+            const auto preparedSize = drums.getSize();
+
+            for (auto& stem : song.entry.song->stems)
+                stem.sizeBytes = package.directory.getChildFile (stem.file).getSize();
+
+            {
+                // Truncate to half, as a crash mid-copy would: the header still claims every frame.
+                juce::FileOutputStream stream (drums);
+                expect (stream.openedOk() && stream.setPosition (preparedSize / 2) && stream.truncate().wasOk());
+            }
+
+            Rig rig;
+            rig.controller.setSong (song);
+            expect (rig.pumpUntilState (PlaybackState::failed));
+            const auto message = rig.controller.view().message;
+            expect (message.contains ("drums.wav is damaged"), message);
+            expect (! rig.engine.isLoaded());
         }
 
         beginTest ("PlaybackController: an unreadable stem file fails the load");

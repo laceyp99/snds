@@ -425,7 +425,7 @@ std::optional<ErrorReport> reportFromPlayback (const PlaybackView& view)
         report.severity = Severity::error;
         report.code = "playback_load_failed";
         report.message = "This song can't be played: " + view.message;
-        report.guidance = "Its stored files may be damaged. Import the original file again to prepare it again.";
+        report.guidance = "Import the song again to rebuild its stored files.";
         report.details = view.message;
         report.area = FailureArea::playback;
         addAction (report, RecoveryKind::chooseAnotherFile);
@@ -457,6 +457,15 @@ std::optional<ErrorReport> reportFromOriginal (const OriginalAvailability& avail
         report.message = "The original does not line up with the stems, so Original/Stem Mix is off.";
         report.guidance = "The stems still play. If this is the wrong file, locate the right one.";
         report.details = availability.reason;
+    }
+    else if (availability.kind == OriginalAvailability::Kind::misaligned)
+    {
+        // The file is the one the song was prepared from, so locating another would not help.
+        report.code = "original_misaligned";
+        report.message = "Original/Stem Mix is off: the stems may be damaged.";
+        report.guidance = "Open Song cache, select this song and press Verify.";
+        report.details = availability.reason;
+        return report;
     }
     else
     {

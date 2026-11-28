@@ -279,6 +279,10 @@ private:
         report = reportFromOriginal (availability);
         expect (report->code == "original_unusable" && report->details == "offset by 300 samples"
                 && report->guidance.contains ("stems still play"));
+        availability.kind = OriginalAvailability::Kind::misaligned;
+        report = reportFromOriginal (availability);
+        expect (report->code == "original_misaligned" && report->guidance.contains ("Verify")
+                && ! report->hasAction (RecoveryKind::locateOriginal));
     }
 
     void testRenderer()
