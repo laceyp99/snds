@@ -227,7 +227,10 @@ void writeWorker (Report& report, const DiagnosticsInput& input)
 void writeRenderer (Report& report, const DiagnosticsInput& input)
 {
     report.section ("Renderer");
-    report.line (input.rendererStatus.isNotEmpty() ? input.rendererStatus : juce::String ("not started"));
+    report.line (input.rendererStatus.isNotEmpty()
+                     ? input.rendererStatus
+                     : juce::String ("Not started: the visuals start when a song is open. To include them, open a "
+                                     "song, then export again."));
 }
 
 void writeDevice (Report& report, const DiagnosticsInput& input)

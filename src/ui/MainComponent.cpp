@@ -119,7 +119,7 @@ MainComponent::MainComponent (WorkerLocation location,
         {
             importPanel.setStatus (status);
             songPanel.setLocateEnabled (! status.isBusy());
-            updateImportAllowed();
+            updateActionsAllowed();
 
             if (status.justPrepared)
                 requestWindowAttention (*this);
@@ -138,6 +138,7 @@ MainComponent::MainComponent (WorkerLocation location,
                 mixPanel->setSong (song); // after the player: a new song has just reset the mix to its tempo
 
             refreshLibrary();
+            updateActionsAllowed();
         };
 
         session->onSongClosed = [this]
@@ -154,6 +155,7 @@ MainComponent::MainComponent (WorkerLocation location,
                 cacheWindow->view().setOpenKey ({});
 
             refreshLibrary();
+            updateActionsAllowed();
         };
 
         session->onBpmChanged = [this] (const OpenSong& song)
@@ -278,12 +280,17 @@ void MainComponent::refreshLibrary()
         });
 }
 
-void MainComponent::updateImportAllowed()
+void MainComponent::updateActionsAllowed()
 {
     updateCacheLock();
     const bool idle = session != nullptr && ! session->status().isBusy();
     importPanel.setImportAllowed (idle && readiness.isReady());
     importPanel.setOpenAllowed (idle);
+
+    // Diagnostics describe an open song. Without one, they only help when the worker is not ready.
+    const bool songOpen = session != nullptr && session->openSong().has_value();
+    const bool workerFailed = ! readiness.isReady() && readiness.state != Readiness::State::checking;
+    exportButton.setEnabled (songOpen || workerFailed);
 }
 
 void MainComponent::chooseSourceFile()
@@ -398,7 +405,9 @@ DiagnosticsInput MainComponent::gatherDiagnosticsInput() const
     input.paths = paths;
     input.worker = workerLocation;
     input.readiness = readiness;
-    input.rendererStatus = songPanel.getVisualsDetail();
+    // The visuals start with a song; before that their detail line only says "starting".
+    if (session != nullptr && session->openSong())
+        input.rendererStatus = songPanel.getVisualsDetail();
 
     if (settings != nullptr)
     {
@@ -641,7 +650,7 @@ void MainComponent::startReadinessCheck()
 
     readiness = {};
     readinessPanel.setReadiness (readiness);
-    updateImportAllowed();
+    updateActionsAllowed();
     repaint();
 
     logInfo ("Checking worker readiness: " + workerLocation.pythonExecutable().getFullPathName() + " ("
@@ -666,7 +675,7 @@ void MainComponent::readinessFinished (const Readiness& result)
 {
     readiness = result;
     readinessPanel.setReadiness (result);
-    updateImportAllowed();
+    updateActionsAllowed();
     repaint();
 
     const auto summary = "Worker readiness: " + Readiness::stateName (result.state) + ": " + result.headline;
