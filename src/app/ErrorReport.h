@@ -100,9 +100,6 @@ std::optional<ErrorReport> reportFromDevice (const audio::DeviceStatus& device, 
 /** A song that cannot be loaded, else a device problem while a song is open. */
 std::optional<ErrorReport> reportFromPlayback (const PlaybackView& view);
 
-/** Original/Stem Mix is not available: the file is missing, or does not line up with the stems. */
-std::optional<ErrorReport> reportFromOriginal (const OriginalAvailability& availability);
-
 /** A renderer step-down, as strings so the renderer need not be known here. `from` and `to` are
     the tier names ("gl", "cpu", "static", "none"), `cause` the rendering::causeName text. */
 struct RendererFallbackInfo

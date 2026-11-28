@@ -438,44 +438,6 @@ std::optional<ErrorReport> reportFromPlayback (const PlaybackView& view)
     return reportFromDevice (view.device, view.hasSong() || view.state == PlaybackState::preparing);
 }
 
-std::optional<ErrorReport> reportFromOriginal (const OriginalAvailability& availability)
-{
-    ErrorReport report;
-    report.area = FailureArea::cache;
-    report.severity = Severity::warning;
-
-    if (availability.kind == OriginalAvailability::Kind::missing)
-    {
-        report.code = "original_missing";
-        report.message = "The original file was not found, so Original/Stem Mix is off.";
-        report.guidance = "The stems still play. Locate the original to compare against it.";
-        report.details = availability.reason;
-    }
-    else if (availability.kind == OriginalAvailability::Kind::unusable)
-    {
-        report.code = "original_unusable";
-        report.message = "The original does not line up with the stems, so Original/Stem Mix is off.";
-        report.guidance = "The stems still play. If this is the wrong file, locate the right one.";
-        report.details = availability.reason;
-    }
-    else if (availability.kind == OriginalAvailability::Kind::misaligned)
-    {
-        // The file is the one the song was prepared from, so locating another would not help.
-        report.code = "original_misaligned";
-        report.message = "Original/Stem Mix is off: the stems may be damaged.";
-        report.guidance = "Open Song cache, select this song and press Verify.";
-        report.details = availability.reason;
-        return report;
-    }
-    else
-    {
-        return std::nullopt;
-    }
-
-    addAction (report, RecoveryKind::locateOriginal);
-    return report;
-}
-
 ErrorReport reportFromRenderer (const RendererFallbackInfo& info)
 {
     ErrorReport report;
