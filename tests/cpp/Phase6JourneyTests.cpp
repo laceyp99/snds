@@ -12,6 +12,7 @@
 // Opt-in whole-journey checks against the REAL worker (category "snds-e2e"; run
 // `snds_tests --e2e`). Same environment as EndToEndTests.cpp:
 //   SNDS_E2E_HOME   a scratch SNDS_HOME with both checkpoints under models\ (also set as SNDS_HOME)
+//                   and nothing else: the checks expect an empty cache
 //   SNDS_E2E_TRACK  an audio file; only read. Short excerpts of it are made in a scratch folder.
 // and, only on a machine with a working NVIDIA GPU:
 //   SNDS_E2E_CUDA=1 also run the GPU checks (detection, GPU separation, forced CPU, an injected GPU

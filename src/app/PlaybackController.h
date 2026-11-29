@@ -33,7 +33,8 @@ struct OriginalAvailability
         checking,  // verifying the content identity and alignment in the background
         available, // matches the cached source and is aligned with the stems, A/B works
         missing,   // the original file is not found
-        unusable   // found, but identity or alignment verification failed; `reason` says why
+        unusable,  // found, but not the file this song was prepared from (or too quiet to check)
+        misaligned // the right file, but it does not line up with the stems, which may be damaged
     };
 
     Kind kind = Kind::none;

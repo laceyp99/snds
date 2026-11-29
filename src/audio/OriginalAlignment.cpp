@@ -254,7 +254,7 @@ OriginalPlan planOriginal (const juce::File& originalFile,
     else if (plan.measured.correlation < minimumCorrelation)
     {
         plan.reason = "The original does not match the separated stems (correlation "
-                    + juce::String (plan.measured.correlation, 2) + "). It may be a different version of the song.";
+                    + juce::String (plan.measured.correlation, 2) + ").";
         return plan;
     }
     else if (plan.measured.lagFrames != 0)

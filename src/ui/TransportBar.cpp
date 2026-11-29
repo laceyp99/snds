@@ -140,6 +140,8 @@ juce::String TransportBar::describeOriginal (const OriginalAvailability& availab
             return "Original unavailable. Locate it to compare.";
         case OriginalAvailability::Kind::unusable:
             return "Original off: " + availability.reason;
+        case OriginalAvailability::Kind::misaligned:
+            return "Original off: the stems may be damaged. Verify them in Song cache."; // the reason is logged
     }
 
     return {};

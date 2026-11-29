@@ -31,6 +31,17 @@ std::unique_ptr<audio::FrameSource> openStem (const OpenSong& song,
     const auto& metadata = song.song();
     const auto& stem = metadata.stems[static_cast<size_t> (index)];
     const auto file = song.entry.directory.getChildFile (stem.file);
+
+    // A cut-short file keeps its full-length header, so only its size shows the damage. Packages from
+    // before stems recorded a size (sizeBytes 0) skip this; Verify still reads every sample.
+    if (stem.sizeBytes > 0 && file.getSize() != stem.sizeBytes)
+    {
+        logWarning (stem.file + " is " + juce::String (file.getSize()) + " bytes; it was "
+                    + juce::String (stem.sizeBytes) + " when the song was prepared.");
+        error = stem.file + " is damaged.";
+        return nullptr;
+    }
+
     std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (file));
 
     if (reader == nullptr)
@@ -133,7 +144,10 @@ std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song,
     else
     {
         logWarning ("Original A/B disabled for " + metadata.source.fileName + ": " + plan.reason);
-        prepared->availability = { OriginalAvailability::Kind::unusable, plan.reason };
+        // The original matched the cached source byte for byte above, so a measured mismatch points at the stems.
+        const auto kind =
+            plan.measured.measurable ? OriginalAvailability::Kind::misaligned : OriginalAvailability::Kind::unusable;
+        prepared->availability = { kind, plan.reason };
     }
 
     return prepared;

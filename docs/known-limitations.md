@@ -10,7 +10,10 @@ the behavior differs from what is written here.
   slower (see [measured times](testing.md#measured-baselines)).
 - **Graphics fall back, by design.** The reactive artwork needs OpenGL 3.2. If it is missing or
   fails, SNDS switches to a CPU renderer and then to static artwork, shows a notice, and keeps
-  playing. Expect fewer frames per second on the CPU renderer and on integrated GPUs. A hung graphics
+  playing. Expect fewer frames per second on the CPU renderer and on older integrated GPUs. On a
+  laptop with two GPUs, Windows runs the visuals on the integrated one, which held the app's frame
+  cap (70 fps on a 144 Hz screen) even in fullscreen on the test laptop's Iris Xe. To use the other GPU, add `SNDS.exe` under
+  **Settings > System > Display > Graphics** and choose **High performance**. A hung graphics
   driver is moved aside and the next renderer takes over, without freezing the window. There is no reduced-motion mode
   beyond turning **Effects** off.
 

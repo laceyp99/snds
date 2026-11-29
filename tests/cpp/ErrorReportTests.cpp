@@ -57,7 +57,6 @@ public:
         testReadiness();
         testSession();
         testDeviceAndPlayback();
-        testOriginal();
         testRenderer();
         testText();
     }
@@ -261,24 +260,6 @@ private:
         view.state = PlaybackState::paused;
         view.device.state = State::lost;
         expect (reportFromPlayback (view)->code == "device_lost");
-    }
-
-    void testOriginal()
-    {
-        beginTest ("ErrorReport: a missing or mismatched original is a warning that offers Locate");
-        OriginalAvailability availability;
-        expect (! reportFromOriginal (availability).has_value());
-        availability.kind = OriginalAvailability::Kind::available;
-        expect (! reportFromOriginal (availability).has_value());
-        availability.kind = OriginalAvailability::Kind::missing;
-        auto report = reportFromOriginal (availability);
-        expect (report->severity == Severity::warning && report->hasAction (RecoveryKind::locateOriginal)
-                && report->message.contains ("not found"));
-        availability.kind = OriginalAvailability::Kind::unusable;
-        availability.reason = "offset by 300 samples";
-        report = reportFromOriginal (availability);
-        expect (report->code == "original_unusable" && report->details == "offset by 300 samples"
-                && report->guidance.contains ("stems still play"));
     }
 
     void testRenderer()

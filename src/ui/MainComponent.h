@@ -68,7 +68,7 @@ private:
     void readinessFinished (const Readiness& result);
     void startQuarantine();
     void refreshLibrary();
-    void updateImportAllowed();
+    void updateActionsAllowed();
     void chooseSourceFile();
     void chooseOriginalFile();
     void exportDiagnostics();

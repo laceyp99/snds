@@ -425,7 +425,7 @@ std::optional<ErrorReport> reportFromPlayback (const PlaybackView& view)
         report.severity = Severity::error;
         report.code = "playback_load_failed";
         report.message = "This song can't be played: " + view.message;
-        report.guidance = "Its stored files may be damaged. Import the original file again to prepare it again.";
+        report.guidance = "Import the song again to rebuild its stored files.";
         report.details = view.message;
         report.area = FailureArea::playback;
         addAction (report, RecoveryKind::chooseAnotherFile);
@@ -436,35 +436,6 @@ std::optional<ErrorReport> reportFromPlayback (const PlaybackView& view)
     }
 
     return reportFromDevice (view.device, view.hasSong() || view.state == PlaybackState::preparing);
-}
-
-std::optional<ErrorReport> reportFromOriginal (const OriginalAvailability& availability)
-{
-    ErrorReport report;
-    report.area = FailureArea::cache;
-    report.severity = Severity::warning;
-
-    if (availability.kind == OriginalAvailability::Kind::missing)
-    {
-        report.code = "original_missing";
-        report.message = "The original file was not found, so Original/Stem Mix is off.";
-        report.guidance = "The stems still play. Locate the original to compare against it.";
-        report.details = availability.reason;
-    }
-    else if (availability.kind == OriginalAvailability::Kind::unusable)
-    {
-        report.code = "original_unusable";
-        report.message = "The original does not line up with the stems, so Original/Stem Mix is off.";
-        report.guidance = "The stems still play. If this is the wrong file, locate the right one.";
-        report.details = availability.reason;
-    }
-    else
-    {
-        return std::nullopt;
-    }
-
-    addAction (report, RecoveryKind::locateOriginal);
-    return report;
 }
 
 ErrorReport reportFromRenderer (const RendererFallbackInfo& info)

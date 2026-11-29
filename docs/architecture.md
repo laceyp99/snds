@@ -118,8 +118,10 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
   (the original was located) keeps the playhead.
 - **Views, not logic, in the UI**: `TransportBar` polls `PlaybackController::view()` at 20 Hz.
   States: unloaded, preparing (also "waiting for an audio device"), ready, playing, paused,
-  failed (a stem is unusable); orthogonally the original is checking / available / missing /
-  unusable (A/B disabled, with the reason) and the device is running / fallback / lost / failed.
+  failed (a stem is unusable or its size differs from `song.json`); orthogonally the original is
+  checking / available / missing / unusable (not the prepared file, or too quiet to check) /
+  misaligned (the prepared file, but it no longer lines up with the stems, which points at Verify),
+  and the device is running / fallback / lost / failed.
   A lost device disables Play but not seeking.
 - **Cache deletion**: `SessionEnvironment::beforeCacheRemoval` runs before the session removes any
   cache entry; the app unloads the engine for that key so no stream keeps the files open.
@@ -477,7 +479,7 @@ every worker protocol code and every code `SongSession` raises; `SongSession` ta
 it, so the status line, the report and the logs agree.
 
 Builders: `reportFromReadiness`, `reportFromSession`, `reportFromPlayback` (a song that cannot be
-loaded, else a device problem), `reportFromDevice`, `reportFromOriginal`, `reportFromRenderer`.
+loaded, else a device problem), `reportFromDevice`, `reportFromRenderer`.
 Panels show a report with `ErrorBanner` (message, guidance, one button per action, details inline)
 or, on the compact transport bar, the first action plus a Details window. `MainComponent` carries the
 actions out. The renderer reports through
@@ -507,7 +509,7 @@ tier names and `rendering::causeName` text, which shows a dismissable notice and
 
 ## Diagnostics export (`app/DiagnosticsExport`, `scripts/diagnostics.ps1`)
 
-- **Export diagnostics...** in the header (and as an action on failures that already offer Open logs: worker crash, separation, validation, internal, published-invalid, and a song that cannot be loaded) asks where to save, then writes `snds-diagnostics-<time>.zip` on a background thread (temporary file, then rename) and reveals it. The app never uploads anything.
+- **Export diagnostics...** in the header (enabled while a song is open or something has failed: the worker check, an import, or the audio device; and as an action on failures that already offer Open logs: worker crash, separation, validation, internal, published-invalid, and a song that cannot be loaded) asks where to save, then writes `snds-diagnostics-<time>.zip` on a background thread (temporary file, then rename) and reveals it. The app never uploads anything.
 - The zip holds `diagnostics.txt` and `logs\<name>` (the last 256 KB of each log file, from a line start). `diagnostics.txt` uses the same `## Section` layout as the script. Shared sections: System, Data directories, Model, Worker environment (the readiness output with the worker, protocol and torch versions), Settings, Cache, Logs. App only: Application (SNDS and JUCE versions, build, worker root), Renderer (the visuals status line), Audio device (state, device names, rate, buffer). Script only: Source, Toolchain, App build.
 - **Redaction.** Every line, and every log, goes through `PathRedactor`, the same rule as the logs and `Protect-Path`: the user profile and local app data paths read `%USERPROFILE%` and `%LOCALAPPDATA%`. The computer name and user name are never collected.
 - **Settings are written from known fields only** (CPU only, whether an output device was chosen, recent songs), so a field this version does not know about is never copied. The script prints other keys by name only. No song audio, artwork or cache files are included, only the cache's keys (first 12 characters), sizes, status and file names.

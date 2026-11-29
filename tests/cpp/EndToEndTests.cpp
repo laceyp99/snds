@@ -10,6 +10,7 @@
 // Opt-in end-to-end checks of the session against the REAL worker, never run by the normal
 // suite (category "snds-e2e"; run `snds_tests --e2e`). They need:
 //   SNDS_E2E_HOME   a scratch SNDS_HOME with both checkpoints under models\ (also set as SNDS_HOME)
+//                   and nothing else: the checks expect an empty cache
 //   SNDS_E2E_TRACK  an audio file to prepare; it is only read, never changed
 // and the worker environment of the checkout. Nothing here touches the real data folder.
 namespace snds
