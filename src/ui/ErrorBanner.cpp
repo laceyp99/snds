@@ -1,4 +1,5 @@
 #include "ui/ErrorBanner.h"
+#include "ui/Theme.h"
 
 namespace snds
 {
@@ -34,9 +35,7 @@ ErrorBanner::ErrorBanner()
 
 juce::Colour ErrorBanner::colourFor (Severity severity)
 {
-    return severity == Severity::error   ? juce::Colour (0xfff85149)
-         : severity == Severity::warning ? juce::Colour (0xffd29922)
-                                         : juce::Colour (0xff58a6ff);
+    return severity == Severity::error ? theme::error : severity == Severity::warning ? theme::warning : theme::info;
 }
 
 void ErrorBanner::setReport (const std::optional<ErrorReport>& report)
@@ -122,8 +121,7 @@ void ErrorBanner::paint (juce::Graphics& g)
     if (! current)
         return;
 
-    g.setColour (findColour (juce::ResizableWindow::backgroundColourId).brighter (0.12f));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+    theme::paintPlate (g, getLocalBounds().toFloat(), 10.0f);
     g.setColour (colourFor (current->severity));
     g.fillRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, 5.0f, static_cast<float> (getHeight())), 2.5f);
 }

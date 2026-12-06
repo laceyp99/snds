@@ -1,4 +1,5 @@
 #include "ui/ArtworkConfirmationPanel.h"
+#include "ui/Theme.h"
 
 namespace snds
 {
@@ -58,8 +59,7 @@ void ArtworkConfirmationPanel::show (const juce::String& songName,
 
 void ArtworkConfirmationPanel::paint (juce::Graphics& g)
 {
-    g.setColour (findColour (juce::ResizableWindow::backgroundColourId).brighter (0.15f));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+    theme::paintPlate (g, getLocalBounds().toFloat());
 
     const auto area = juce::Rectangle<int> (padding, padding, previewSize, previewSize);
 

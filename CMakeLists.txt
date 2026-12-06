@@ -174,6 +174,8 @@ snds_target_sources(snds_core
 # Build metadata is attached to the one source that needs it. A target-level definition would
 # make every version bump recompile all of JUCE.
 set_property(SOURCE src/app/AppInfo.cpp APPEND PROPERTY COMPILE_DEFINITIONS
+    src/ui/Theme.cpp
+    src/ui/Theme.h
     SNDS_VERSION_STRING="${PROJECT_VERSION}"
     SNDS_JUCE_VERSION_STRING="${SNDS_JUCE_VERSION}")
 
