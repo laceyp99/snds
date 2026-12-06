@@ -187,6 +187,7 @@ public:
         const Pump pump;
         testPacing();
         testCpuDrawing();
+        testCircularFrame();
         testCpuBudget();
         testTimers();
         testHungRenderer();
@@ -284,6 +285,23 @@ private:
 
         // No artwork: black, never a crash.
         expect (drawFrame ({}, glow).getPixelAt (50, 50) == juce::Colours::black);
+    }
+
+    void testCircularFrame()
+    {
+        beginTest ("Circular framing (the speaker's dust cap): the artwork inside the circle, the surround outside");
+
+        auto art = makeGreyArt();
+        art.circular = true;
+        art.surround = juce::Colour (0xff0e0e10);
+
+        const auto frame = drawFrame (art, {});
+        expect (frame.getPixelAt (2, 2) == art.surround, "a corner shows the surround");
+        expect (frame.getPixelAt (50, 50) == juce::Colour (0xff606060), "the middle shows the artwork");
+        expect (frame.getPixelAt (50, 2) == juce::Colour (0xff606060), "the circle reaches the edge");
+
+        art.circular = false;
+        expect (drawFrame (art, {}).getPixelAt (2, 2) == juce::Colour (0xff606060), "square framing fills the corners");
     }
 
     void testCpuBudget()

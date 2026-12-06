@@ -51,6 +51,9 @@ public:
     void setStaticMode (bool shouldBeStatic);
     bool isStaticMode() const noexcept { return staticMode; }
 
+    /** The effects the picture shows now: neutral in static mode. The player's speaker cone moves with them. */
+    EffectParams currentEffects() const noexcept { return effectiveEffects(); }
+
     /** Picks the best tier that starts. Does nothing if already started. */
     void start();
 

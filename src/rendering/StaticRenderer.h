@@ -34,6 +34,10 @@ public:
     /** The rectangle (inside `bounds`) the artwork occupies when it is fitted without cropping. */
     static juce::Rectangle<float> fitRectangle (juce::Rectangle<float> bounds, int imageWidth, int imageHeight);
 
+    /** For circular artwork: fills `bounds` with the surround colour and clips to the inscribed
+        circle. Does nothing for square framing. Shared with the CPU tier. */
+    static void applyFrame (juce::Graphics& g, juce::Rectangle<float> bounds, const ArtworkInput& artwork);
+
 private:
     juce::Component* host = nullptr;
     ArtworkInput artwork;
