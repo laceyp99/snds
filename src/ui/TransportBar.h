@@ -2,15 +2,18 @@
 
 #include "app/ErrorReport.h"
 #include "app/PlaybackController.h"
-#include "ui/MixControls.h"
+#include "ui/Keys.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 namespace snds
 {
-/** Play/pause, stop, seek slider, time, loop, Original / Stem Mix, and a line saying what the
-    player is doing. It displays PlaybackController::view() (polled at 20 Hz, because the
-    position moves continuously) and forwards user actions; it holds no playback logic.
+/** Play/pause, stop, loop (round icons), the time, the seek slider, and the A | B switch (Stem Mix
+    or Original), all on one centre line. Controls that cannot act (no song, no device) are greyed out. A short line
+    under the slider appears only when something needs attention: a problem (with its fix), a
+    fallback output device, dropouts, buffering, or why the Original is unavailable. It displays
+   PlaybackController::view() (polled at 20 Hz, because the position moves continuously) and forwards user actions; it
+   holds no playback logic.
 */
 class TransportBar final : public juce::Component, private juce::Timer
 {
@@ -33,7 +36,7 @@ public:
 
     void resized() override;
 
-    static constexpr int preferredHeight = 92;
+    static constexpr int preferredHeight = 68;
 
     /** The one-line state text for a view, also used by tests. */
     static juce::String describeState (const PlaybackView& view);
@@ -46,9 +49,10 @@ private:
     void commitSeek();
 
     PlaybackController* controller = nullptr;
-    juce::TextButton playButton { "Play" }, stopButton { "Stop" }, stemMixButton { "Stem Mix" },
-        originalButton { "Original" };
-    juce::ToggleButton loopToggle { "Loop" };
+    GlyphButton playButton { "Play", GlyphButton::Glyph::play, true };
+    GlyphButton stopButton { "Stop", GlyphButton::Glyph::stop, false };
+    GlyphButton loopButton { "Loop", GlyphButton::Glyph::loop, false };
+    ABSwitch abSwitch;
     juce::Slider position;
     juce::Label timeLabel, originalNote, stateLabel;
     bool updatingFromView = false;

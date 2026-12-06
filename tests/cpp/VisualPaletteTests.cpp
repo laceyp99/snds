@@ -5,6 +5,7 @@
 #include "rendering/ArtworkPalette.h"
 #include "ui/FullscreenVisuals.h"
 #include "ui/SongPanel.h"
+#include "ui/Theme.h"
 
 #include <cmath>
 
@@ -309,12 +310,6 @@ private:
         expect (validateThemePalette (theme, panelColour, text).empty());
         expect (panel.intensityControl().findColour (juce::Slider::thumbColourId) == theme.accent);
         expect (panel.intensityControl().findColour (juce::Slider::trackColourId) == theme.accent);
-        expect (panel.effectsControl().findColour (juce::ToggleButton::tickColourId) == theme.accent);
-        expect (panel.fullscreenControl().findColour (juce::TextButton::buttonColourId) == theme.accent);
-        expect (panel.fullscreenControl().findColour (juce::TextButton::textColourOffId) == theme.onAccent);
-        expect (contrastRatio (panel.fullscreenControl().findColour (juce::TextButton::textColourOffId),
-                               panel.fullscreenControl().findColour (juce::TextButton::buttonColourId))
-                >= 4.5);
 
         // Different artwork, different accent.
         const auto green = solid (juce::Colour (0xff30c050));
@@ -327,8 +322,6 @@ private:
         panel.setSong (songWithArtwork (temp.get(), &grey));
         expect (! panel.getTheme().fromArtwork && panel.getTheme().reason.isNotEmpty());
         expect (! panel.intensityControl().isColourSpecified (juce::Slider::thumbColourId));
-        expect (! panel.effectsControl().isColourSpecified (juce::ToggleButton::tickColourId));
-        expect (! panel.fullscreenControl().isColourSpecified (juce::TextButton::buttonColourId));
 
         // No artwork file at all: the song gets the generated artwork, which is coloured, so it themes the panel.
         panel.setSong (songWithArtwork (temp.get().getChildFile ("nothing-here"), nullptr));

@@ -82,6 +82,31 @@ private:
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (ParameterSlider)
 };
 
+/** A stem's gain fader drawn as a column of light segments: tan up to the fader setting, lit solidly
+    up to the stem's post-fader peak (on the LevelMeter scale), and a thin dark bar for the setting.
+    Lit segments take their colour from their height, as on a hardware meter: green, yellow from
+    -12 dBFS, red from -6 dBFS. It is a ParameterSlider, so dragging, typing and the keyboard work as
+    on any other fader; only the drawing differs. */
+class LightColumnSlider final : public ParameterSlider
+{
+public:
+    LightColumnSlider (dsp::ParameterStore& store, int parameterIndex);
+
+    /** The stem's peak level (linear); the column is lit solidly up to it. */
+    void setLevel (float peak);
+    float getPeak() const noexcept { return peakLevel; }
+
+    /** The colour of a lit segment at `position` (0..1 on the LevelMeter scale). */
+    static juce::Colour meterColour (float position) noexcept;
+
+    void paint (juce::Graphics&) override;
+
+private:
+    float peakLevel = 0.0f;
+
+    JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LightColumnSlider)
+};
+
 /** A button that also answers Space (JUCE buttons answer Return only) and shows focus. */
 class KeyButton : public juce::TextButton
 {
@@ -142,13 +167,11 @@ public:
     float getPeak() const noexcept { return peakLevel; }
     float getRms() const noexcept { return rmsLevel; }
 
-    void setAccent (juce::Colour colour) { accent = colour; }
     void paint (juce::Graphics&) override;
 
 private:
     float peakLevel = 0.0f;
     float rmsLevel = 0.0f;
-    juce::Colour accent { 0xff58b368 };
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (LevelMeter)
 };

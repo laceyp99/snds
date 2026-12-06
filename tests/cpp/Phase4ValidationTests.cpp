@@ -491,16 +491,14 @@ public:
         mix.parameters().set (dsp::Stem::vocals, dsp::StemControl::highCut, 9000.0f);
         mix.parameters().set (dsp::Stem::other, dsp::StemControl::mute, 1.0f);
         mix.parameters().set (dsp::GlobalControl::delayDivision, 2.0f);
-        panel.stemCards()[1]->setExpanded (true);
-        panel.stemCards()[3]->setExpanded (true);
+        panel.showStemControls (dsp::Stem::vocals);
         panel.setSize (1100, panel.getPreferredHeight());
         renderOffline (engine, 30000, 512);
         panel.refresh();
         save (panel, juce::File (directory).getChildFile ("mix-expanded.png"));
 
         // 3. Everything up: the limiter works, lights, and (after a while) says what to do.
-        panel.stemCards()[1]->setExpanded (false);
-        panel.stemCards()[3]->setExpanded (false);
+        panel.showStemControls (std::nullopt);
         panel.setSize (1100, panel.getPreferredHeight());
         mix.resetMix (143.2);
 

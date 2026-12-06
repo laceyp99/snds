@@ -1,47 +1,101 @@
 #include "ui/MixPanel.h"
 
+#include "ui/Theme.h"
+
 namespace snds
 {
+MixDrawer::MixDrawer (const juce::String& headingText, const juce::String& closeTitle)
+    : heading (headingText)
+{
+    close.setTitle (closeTitle);
+    close.setTooltip ("Close (Esc)");
+    close.onClick = [this]
+    {
+        if (onClose)
+            onClose();
+    };
+    addAndMakeVisible (close);
+}
+
+juce::Rectangle<int> MixDrawer::getContentArea() const noexcept
+{
+    return getPlateArea().reduced (20, 12).withTrimmedRight (30); // the corner keeps Close
+}
+
+void MixDrawer::paint (juce::Graphics& g)
+{
+    const auto plate = getPlateArea();
+    juce::DropShadow (juce::Colour (0x3028231a), shadow, { 0, 4 }).drawForRectangle (g, plate);
+    theme::paintPlate (g, plate.toFloat());
+
+    if (heading.isNotEmpty())
+    {
+        g.setColour (theme::ink);
+        g.setFont (juce::FontOptions (11.0f, juce::Font::bold).withKerningFactor (0.2f));
+        g.drawText (heading, getContentArea().removeFromTop (24), juce::Justification::centredLeft);
+    }
+}
+
+void MixDrawer::resized()
+{
+    const auto plate = getPlateArea();
+    close.setBounds (plate.getRight() - 36, plate.getY() + 8, 28, 28);
+}
+
+//==============================================================================
 MixPanel::MixPanel (MixService& mix)
     : mixService (mix),
       masterSection (mix.parameters()),
-      tempoSection (mix.parameters())
+      tempoSection (mix.parameters()),
+      stemSection (mix.parameters())
 {
     setName ("Mix");
+    setInterceptsMouseClicks (false, true); // the speaker sits behind the free middle
 
     for (size_t i = 0; i < cards.size(); ++i)
     {
-        cards[i] = std::make_unique<StemCard> (mix.parameters(), static_cast<dsp::Stem> (i));
-        cards[i]->onPreferredHeightChanged = [this]
-        {
-            resized();
-
-            if (onPreferredHeightChanged)
-                onPreferredHeightChanged();
-        };
+        const auto stem = static_cast<dsp::Stem> (i);
+        cards[i] = std::make_unique<StemCard> (mix.parameters(), stem);
+        cards[i]->onMore = [this, stem]
+        { showStemControls (shownStem == stem ? std::nullopt : std::optional<dsp::Stem> (stem)); };
         addAndMakeVisible (*cards[i]);
     }
 
-    addAndMakeVisible (masterSection);
-    addAndMakeVisible (tempoSection);
-
-    noteLabel.setFont (juce::FontOptions (13.0f));
+    noteLabel.setFont (juce::FontOptions (12.0f));
     noteLabel.setJustificationType (juce::Justification::centredRight);
     noteLabel.setMinimumHorizontalScale (0.8f);
-    addAndMakeVisible (noteLabel);
 
     resetMixButton.setTitle ("Reset mix");
     resetMixButton.setTooltip ("Put every stem, effect and master control back to its default");
     resetMixButton.onClick = [this] { requestResetMix(); };
-    addAndMakeVisible (resetMixButton);
 
-    // Tab order: the four cards, the master, tempo and effects, then Reset mix.
+    for (auto* component :
+         std::initializer_list<juce::Component*> { &masterSection, &tempoSection, &noteLabel, &resetMixButton })
+        fxDrawer.addAndMakeVisible (component);
+
+    stemDrawer.addAndMakeVisible (stemSection);
+    stemSection.onStemChosen = [this] (dsp::Stem stem) { showStemControls (stem); };
+
+    fxDrawer.onClose = [this] { setFxOpen (false); };
+    stemDrawer.onClose = [this] { showStemControls (std::nullopt); };
+
+    // Over the cards: the panels lie on top of the plates.
+    addChildComponent (fxDrawer);
+    addChildComponent (stemDrawer);
+
+    // Tab order: the four cards, then the open panel: the master, tempo and effects, Reset mix and
+    // Close; or the stem's knobs, the stem tabs and Close.
     for (size_t i = 0; i < cards.size(); ++i)
         cards[i]->setExplicitFocusOrder (static_cast<int> (i) + 1);
 
-    masterSection.setExplicitFocusOrder (5);
-    tempoSection.setExplicitFocusOrder (6);
-    resetMixButton.setExplicitFocusOrder (7);
+    fxDrawer.setExplicitFocusOrder (5);
+    stemDrawer.setExplicitFocusOrder (6);
+    masterSection.setExplicitFocusOrder (1);
+    tempoSection.setExplicitFocusOrder (2);
+    resetMixButton.setExplicitFocusOrder (3);
+    fxDrawer.closeButton().setExplicitFocusOrder (4);
+    stemSection.setExplicitFocusOrder (1);
+    stemDrawer.closeButton().setExplicitFocusOrder (2);
 
     tempoSection.onTempoChosen = [this] (double bpm, const juce::String& mode) { applyTempo (bpm, mode); };
     tempoSection.onTempoCleared = [this]
@@ -61,16 +115,79 @@ MixPanel::~MixPanel()
 
 int MixPanel::getPreferredHeight() const noexcept
 {
-    int tallest = 0;
+    return StemCard::minimumHeight + 2 * platePad;
+}
 
-    for (const auto& card : cards)
-        tallest = std::max (tallest, card->getPreferredHeight());
+void MixPanel::setFxOpen (bool shouldBeOpen)
+{
+    if (fxOpen == shouldBeOpen)
+        return;
 
-    return headerHeight + gap + tallest + gap + fxHeight;
+    fxOpen = shouldBeOpen;
+
+    if (fxOpen)
+        shownStem.reset();
+
+    panelsChanged();
+}
+
+void MixPanel::showStemControls (std::optional<dsp::Stem> stem)
+{
+    if (shownStem == stem)
+        return;
+
+    shownStem = stem;
+
+    if (shownStem)
+    {
+        fxOpen = false;
+        stemSection.showStem (*shownStem);
+    }
+
+    panelsChanged();
+}
+
+bool MixPanel::closePanels()
+{
+    if (! fxOpen && ! shownStem)
+        return false;
+
+    fxOpen = false;
+    shownStem.reset();
+    panelsChanged();
+    return true;
+}
+
+void MixPanel::panelsChanged()
+{
+    fxDrawer.setVisible (fxOpen);
+    stemDrawer.setVisible (shownStem.has_value());
+
+    for (auto& card : cards)
+        card->setMoreShown (shownStem == card->getStem());
+
+    resized();
+
+    if (onLayoutChanged)
+        onLayoutChanged();
+}
+
+juce::Rectangle<int> MixPanel::getOverlayBounds() const
+{
+    if (fxDrawer.isVisible())
+        return fxDrawer.getPlateArea() + fxDrawer.getPosition();
+
+    if (stemDrawer.isVisible())
+        return stemDrawer.getPlateArea() + stemDrawer.getPosition();
+
+    return {};
 }
 
 juce::String MixPanel::describeNote (const PlaybackView& view)
 {
+    if (view.hasSong() && ! view.deviceUsable())
+        return "No audio output. Mix changes apply when the device is back.";
+
     if (view.hasSong() && view.originalSelected)
         return "Original is playing and bypasses mix controls. Output protection remains active.";
 
@@ -186,6 +303,7 @@ void MixPanel::refresh()
 
         masterSection.syncFromStore();
         tempoSection.syncFromStore();
+        stemSection.syncFromStore();
     }
 
     dsp::MeterSnapshot snapshot;
@@ -208,45 +326,81 @@ void MixPanel::refresh()
         masterSection.clearLevels();
     }
 
+    if (masterSection.isLimiterLit() != limiterWasLit)
+    {
+        limiterWasLit = masterSection.isLimiterLit();
+
+        if (onLimiterChanged)
+            onLimiterChanged();
+    }
+
+    // While the Original plays, or nothing can be heard, the mix is not what you hear: the stem plates
+    // and the controls in the floating panels fade. They stay usable, for when the mix is heard again.
+    const auto dimmed = view.hasSong() && (view.originalSelected || ! view.deviceUsable());
+
+    for (auto* component : std::initializer_list<juce::Component*> { cards[0].get(),
+                                                                     cards[1].get(),
+                                                                     cards[2].get(),
+                                                                     cards[3].get(),
+                                                                     &masterSection,
+                                                                     &tempoSection,
+                                                                     &stemSection })
+        component->setAlpha (dimmed ? 0.5f : 1.0f);
+
     const auto note = describeNote (view);
 
     if (noteLabel.getText() != note)
         noteLabel.setText (note, juce::dontSendNotification);
 
-    noteLabel.setColour (juce::Label::textColourId,
-                         view.originalSelected ? juce::Colour (0xffd29922)
-                                               : findColour (juce::Label::textColourId).withAlpha (0.65f));
+    noteLabel.setColour (juce::Label::textColourId, dimmed ? theme::warning : theme::inkMuted);
 }
 
 void MixPanel::paint (juce::Graphics& g)
 {
-    g.setColour (findColour (juce::Label::textColourId));
-    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    g.drawText (
-        "Mix", getLocalBounds().removeFromTop (headerHeight).removeFromLeft (80), juce::Justification::centredLeft);
+    theme::paintPlate (g, leftPlate.toFloat());
+    theme::paintPlate (g, rightPlate.toFloat());
 }
 
 void MixPanel::resized()
 {
     auto area = getLocalBounds();
-    auto header = area.removeFromTop (headerHeight);
-    resetMixButton.setBounds (header.withTrimmedLeft (70).removeFromLeft (100).reduced (0, 2));
-    noteLabel.setBounds (header.withTrimmedLeft (180));
-    area.removeFromTop (gap);
 
-    auto fx = area.removeFromBottom (fxHeight);
-    area.removeFromBottom (gap);
-    tempoSection.setBounds (fx);
+    const auto plateWidth = 2 * platePad + 2 * StemCard::width + cardGap;
+    leftPlate = area.removeFromLeft (plateWidth);
+    rightPlate = area.removeFromRight (plateWidth);
+    centreArea = area.reduced (gap, 0);
 
-    masterSection.setBounds (area.removeFromRight (masterWidth).withHeight (StemCard::collapsedHeight));
-    area.removeFromRight (gap);
-
-    const auto cardWidth = (area.getWidth() - 3 * gap) / 4;
-
-    for (auto& card : cards)
+    const auto placePair = [this] (juce::Rectangle<int> plate, size_t first, size_t second)
     {
-        card->setBounds (area.removeFromLeft (cardWidth).withHeight (card->getPreferredHeight()));
-        area.removeFromLeft (gap);
-    }
+        auto inner = plate.reduced (platePad);
+        cards[first]->setBounds (inner.removeFromLeft (StemCard::width));
+        inner.removeFromLeft (cardGap);
+        cards[second]->setBounds (inner.removeFromLeft (StemCard::width));
+    };
+
+    placePair (leftPlate, 0, 1);
+    placePair (rightPlate, 2, 3);
+
+    // The floating panels: across the bottom, over the plates, with room for their shadow.
+    const auto panelHeight = juce::jmin (drawerHeight, getHeight() - 2 * MixDrawer::shadow);
+    const auto panel =
+        getLocalBounds().removeFromBottom (panelHeight + MixDrawer::shadow * 2).translated (0, MixDrawer::shadow - 2);
+    fxDrawer.setBounds (panel);
+    stemDrawer.setBounds (panel);
+
+    // The effects: the master column runs the full height (its limiter lamp sits level with the
+    // header), so its knob comes out the same size as the effect knobs.
+    auto inner = fxDrawer.getContentArea();
+    masterSection.setBounds (inner.removeFromRight (masterWidth));
+    inner.removeFromRight (12);
+
+    auto header = inner.removeFromTop (24);
+    resetMixButton.setBounds (header.removeFromRight (100));
+    header.removeFromRight (12);
+    noteLabel.setBounds (header.withTrimmedLeft (140));
+    inner.removeFromTop (8);
+    tempoSection.setBounds (inner);
+
+    stemSection.setBounds (stemDrawer.getContentArea());
 }
 } // namespace snds

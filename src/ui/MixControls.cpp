@@ -1,5 +1,7 @@
 #include "ui/MixControls.h"
 
+#include "ui/Theme.h"
+
 #include <cmath>
 
 namespace snds
@@ -108,6 +110,8 @@ ParameterSlider::KeyboardSteps ParameterSlider::keyboardSteps (int parameterInde
             return { 1.0f / 48.0f, 1.0f / 12.0f, true }; // log scale: a twelfth of the travel is about half an octave
         case dsp::ParameterUnit::percent:
             return { 0.01f, 0.05f, false };
+        case dsp::ParameterUnit::division:
+            return { 1.0f, 1.0f, false }; // one position of the selector
         default:
             return { 0.01f, 0.1f, true };
     }
@@ -249,6 +253,84 @@ void ParameterSlider::valueChanged()
 }
 
 //==============================================================================
+juce::Colour LightColumnSlider::meterColour (float position) noexcept
+{
+    // The colour of a lit segment depends on its height, as on a hardware meter.
+    const auto db = LevelMeter::floorDb + position * (LevelMeter::ceilingDb - LevelMeter::floorDb);
+    return db >= theme::meterRedFromDb    ? theme::levelHot
+         : db >= theme::meterYellowFromDb ? theme::meterYellow
+                                          : theme::meterGreen;
+}
+
+LightColumnSlider::LightColumnSlider (dsp::ParameterStore& parameterStore, int parameterIndex)
+    : ParameterSlider (parameterStore, parameterIndex, juce::Slider::LinearVertical)
+{
+    setTextBoxStyle (juce::Slider::TextBoxBelow, false, 72, 20);
+}
+
+void LightColumnSlider::setLevel (float peak)
+{
+    if (peak == peakLevel)
+        return;
+
+    peakLevel = peak;
+    repaint();
+}
+
+void LightColumnSlider::paint (juce::Graphics& g)
+{
+    const auto layout = getLookAndFeel().getSliderLayout (*this);
+    const auto area = layout.sliderBounds.toFloat();
+
+    if (area.isEmpty())
+        return;
+
+    const auto alpha = isEnabled() ? 1.0f : 0.45f;
+    constexpr float segmentHeight = 7.0f;
+    constexpr float segmentGap = 3.0f;
+    const auto count =
+        juce::jmax (6, static_cast<int> ((area.getHeight() + segmentGap) / (segmentHeight + segmentGap)));
+    const auto pitch = (area.getHeight() + segmentGap) / static_cast<float> (count);
+    const auto column = area.withSizeKeepingCentre (juce::jmin (30.0f, area.getWidth()), area.getHeight());
+
+    const auto capY = static_cast<float> (getPositionOfValue (getValue()));
+    // Solid up to the peak: every segment the peak reaches into is lit, with no gap below it.
+    const auto peakTop = peakLevel > 1.0e-6f ? LevelMeter::position (peakLevel) : 0.0f;
+
+    for (int i = 0; i < count; ++i)
+    {
+        const auto bottom = area.getBottom() - static_cast<float> (i) * pitch;
+        const auto segment = juce::Rectangle<float> (
+            column.getX(), bottom - (pitch - segmentGap), column.getWidth(), pitch - segmentGap);
+        const auto middle = (static_cast<float> (i) + 0.5f) / static_cast<float> (count);
+        const auto lit = static_cast<float> (i) / static_cast<float> (count) < peakTop;
+
+        auto colour = theme::track;
+
+        if (lit)
+            colour = meterColour (middle);
+        else if (segment.getCentreY() >= capY)
+            colour = theme::gainSegment;
+
+        if (lit)
+        {
+            g.setColour (colour.withAlpha (0.25f * alpha));
+            g.fillRoundedRectangle (segment.expanded (2.0f), 3.0f);
+        }
+
+        g.setColour (colour.withMultipliedAlpha (alpha));
+        g.fillRoundedRectangle (segment, 2.0f);
+    }
+
+    const auto cap =
+        juce::Rectangle<float> (juce::jmin (50.0f, area.getWidth()), 7.0f).withCentre ({ area.getCentreX(), capY });
+    g.setColour (theme::plate);
+    g.fillRoundedRectangle (cap.expanded (2.0f), 5.5f);
+    g.setColour (theme::ink.withMultipliedAlpha (alpha));
+    g.fillRoundedRectangle (cap, 3.5f);
+}
+
+//==============================================================================
 bool KeyButton::keyPressed (const juce::KeyPress& key)
 {
     if (isEnabled() && key.isKeyCode (juce::KeyPress::spaceKey))
@@ -358,7 +440,7 @@ void LevelMeter::setLevels (float peak, float rms)
 void LevelMeter::paint (juce::Graphics& g)
 {
     auto area = getLocalBounds().toFloat();
-    g.setColour (juce::Colours::black.withAlpha (0.45f));
+    g.setColour (theme::track);
     g.fillRoundedRectangle (area, 2.0f);
 
     const auto bottom = area.getBottom();
@@ -367,25 +449,25 @@ void LevelMeter::paint (juce::Graphics& g)
 
     // RMS body, with the part above 0 dBFS in red.
     const auto rmsTop = bottom - height * position (rmsLevel);
-    g.setColour (accent.withAlpha (0.85f));
-    g.fillRect (area.getX() + 1.0f,
+    g.setColour (theme::level);
+    g.fillRect (area.getX(),
                 std::max (rmsTop, bottom - height * zero),
-                area.getWidth() - 2.0f,
+                area.getWidth(),
                 bottom - std::max (rmsTop, bottom - height * zero));
 
     if (position (rmsLevel) > zero)
     {
-        g.setColour (juce::Colour (0xffe5534b));
-        g.fillRect (area.getX() + 1.0f, rmsTop, area.getWidth() - 2.0f, (bottom - height * zero) - rmsTop);
+        g.setColour (theme::levelHot);
+        g.fillRect (area.getX(), rmsTop, area.getWidth(), (bottom - height * zero) - rmsTop);
     }
 
     // Peak line.
     const auto peakY = bottom - height * position (peakLevel);
-    g.setColour (peakLevel > 1.0f ? juce::Colour (0xffe5534b) : juce::Colours::white.withAlpha (0.9f));
-    g.fillRect (area.getX() + 1.0f, peakY - 1.0f, area.getWidth() - 2.0f, 2.0f);
+    g.setColour (peakLevel > 1.0f ? theme::levelHot : theme::ink);
+    g.fillRect (area.getX(), peakY - 1.0f, area.getWidth(), 2.0f);
 
     // The 0 dBFS mark.
-    g.setColour (juce::Colours::white.withAlpha (0.35f));
-    g.fillRect (area.getX(), bottom - height * zero, area.getWidth(), 1.0f);
+    g.setColour (theme::inkMuted);
+    g.fillRect (area.getX() - 2.0f, bottom - height * zero, area.getWidth() + 4.0f, 1.0f);
 }
 } // namespace snds

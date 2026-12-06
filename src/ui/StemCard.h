@@ -2,14 +2,14 @@
 
 #include "ui/MixControls.h"
 
-#include <array>
 #include <functional>
 
 namespace snds
 {
-/** One stem's strip: name, gain fader beside a level meter, mute and solo, and a "More" section
-    (pan, low cut, high cut, reverb send, delay send) that expands below. The always-visible part
-    is what a listener reaches for first; the rest is one click away and says what it is.
+/** One stem's strip: its name, the gain fader (a light column that also shows the stem's level),
+    mute and solo, and More. More opens the stem's other controls (pan, cuts, sends) in the floating
+    panel above the bottom bar; the panel belongs to the MixPanel, and the card only reports the
+    click and shows whether its stem is the one open.
 
     The card only reads and writes the ParameterStore; levels arrive from the panel's timer.
 */
@@ -20,53 +20,40 @@ public:
 
     dsp::Stem getStem() const noexcept { return stem; }
 
-    void setLevels (const dsp::StemMeter& meter) { meterBar.setLevels (meter.peak, meter.rms); }
-    void clearLevels() { meterBar.clear(); }
-    float meterPeak() const noexcept { return meterBar.getPeak(); }
+    void setLevels (const dsp::StemMeter& meter) { gain.setLevel (meter.peak); }
+    void clearLevels() { gain.setLevel (0.0f); }
+    float meterPeak() const noexcept { return gain.getPeak(); }
 
     /** Pulls every control back from the store (after a reset or a change from elsewhere). */
     void syncFromStore();
 
-    void setExpanded (bool shouldExpand);
-    bool isExpanded() const noexcept { return expanded; }
+    /** More was pressed. */
+    std::function<void()> onMore;
 
-    static constexpr int collapsedHeight = 246;
-    static constexpr int expandedExtra = 148;
-    int getPreferredHeight() const noexcept { return collapsedHeight + (expanded ? expandedExtra : 0); }
+    /** Lights More while this stem's controls are open in the panel. */
+    void setMoreShown (bool shown);
+    bool isMoreShown() const noexcept { return moreToggle.getToggleState(); }
 
-    /** Fires when expanding or collapsing changes the preferred height. */
-    std::function<void()> onPreferredHeightChanged;
+    static constexpr int width = 66;
+    static constexpr int minimumHeight = 250;
 
     // Direct access for tests and the keyboard layer.
-    ParameterSlider& gainSlider() noexcept { return gain; }
+    LightColumnSlider& gainSlider() noexcept { return gain; }
     ParameterToggle& muteButton() noexcept { return mute; }
     ParameterToggle& soloButton() noexcept { return solo; }
-    ParameterSlider& secondarySlider (dsp::StemControl control);
     juce::Button& moreButton() noexcept { return moreToggle; }
 
-    void paint (juce::Graphics&) override;
     void resized() override;
 
 private:
-    static constexpr int secondaryCount = 5;
-
     dsp::ParameterStore& store;
     const dsp::Stem stem;
-    bool expanded = false;
-    juce::Colour accent;
 
     juce::Label title;
-    ParameterSlider gain;
-    LevelMeter meterBar;
+    LightColumnSlider gain;
     ParameterToggle mute, solo;
     KeyButton moreToggle { "More" };
 
-    std::array<std::unique_ptr<ParameterSlider>, secondaryCount> secondary;
-    std::array<juce::Label, secondaryCount> secondaryLabels;
-
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (StemCard)
 };
-
-/** The accent colour of a stem. */
-juce::Colour stemAccent (dsp::Stem stem);
 } // namespace snds

@@ -23,7 +23,7 @@ the behavior differs from what is written here.
   8 to 192 kHz. Other containers, codecs, and surround files are refused with a reason.
 - **One song and one preparation at a time.**
 - **The original file is not copied.** SNDS keeps the path, size and content hash. If the file
-  moves, **Stem Mix** still plays from the cache, the **Stem Mix** and **Original** buttons are
+  moves, **Stem Mix** still plays from the cache, the **A | B** switch is
   greyed out, and **Locate Original...** restores it, but only for the same file (same size and hash). If you edit the file,
   SNDS treats it as a new song and prepares it again.
 - **MP3 timing.** MP3 encoders add a short silence at the start. SNDS removes it, using the

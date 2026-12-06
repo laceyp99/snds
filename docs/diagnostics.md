@@ -37,7 +37,7 @@ The sections, in order:
 
 ## Export diagnostics... in the app
 
-Press **Export diagnostics...** in the top bar. It is available while a song is open or after a
+Choose **Export diagnostics...** from the menu (top right). It is available while a song is open or after a
 failure (the worker check, an import, or the audio device). The same button appears as an action on failures
 that offer logs (a worker crash, a separation or validation error, an internal error, a song that
 cannot be loaded). A "Save diagnostics" dialog suggests `snds-diagnostics-<date>-<time>.zip` in

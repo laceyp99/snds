@@ -10,14 +10,18 @@
 #include "app/SongPackageEdit.h"
 #include "app/SongSession.h"
 #include "dsp/MixParameters.h"
+#include "ui/Keys.h"
 #include "ui/MasterSection.h"
 #include "ui/MixControls.h"
 #include "ui/MixPanel.h"
 #include "ui/StemCard.h"
+#include "ui/StemFxSection.h"
 #include "ui/TempoFxSection.h"
+#include "ui/Theme.h"
 
 #include <cmath>
 #include <numbers>
+#include <vector>
 
 namespace snds
 {
@@ -235,6 +239,7 @@ public:
         MessageLoop loop;
         testParameterControls();
         testStemCard();
+        testKeys();
         testMeters();
         testMasterSection();
         testTempoSection();
@@ -280,30 +285,59 @@ private:
         expect (! mute.getToggleState());
     }
 
+    void testKeys()
+    {
+        beginTest (
+            "Keys: the A | B switch reports the side pressed and shows the side that plays; FX can flag the limiter");
+        ABSwitch ab;
+        ab.setSize (92, 36);
+        expect (! ab.isOriginal() && ab.stemMixHalf().getToggleState());
+
+        std::vector<bool> chosen;
+        ab.onChoose = [&] (bool original) { chosen.push_back (original); };
+        click (ab.originalHalf());
+        click (ab.stemMixHalf());
+        expect (chosen == std::vector<bool> { true, false });
+        expect (! ab.isOriginal(), "pressing does not switch it by itself: the player decides");
+        ab.setOriginal (true);
+        expect (ab.isOriginal() && ab.originalHalf().getToggleState() && ! ab.stemMixHalf().getToggleState());
+
+        ToggleKey fx ("FX", ToggleKey::Icon::sliders);
+        expect (! fx.getToggleState() && ! fx.hasAlert());
+        click (fx);
+        expect (fx.getToggleState(), "a click turns it on");
+        fx.setAlert (true);
+        expect (fx.hasAlert());
+    }
+
     void testStemCard()
     {
-        beginTest ("MixControls: a stem card shows gain, mute, solo and a meter up front; secondary controls expand");
+        beginTest (
+            "MixControls: a stem card shows gain (with its level), mute, solo and More; More reports, the panel shows");
         dsp::ParameterStore store;
         StemCard card (store, dsp::Stem::vocals);
-        card.setSize (200, card.getPreferredHeight());
+        card.setSize (StemCard::width, 320);
         expect (card.gainSlider().isVisible() && card.muteButton().isVisible() && card.soloButton().isVisible());
-        expect (card.moreButton().isVisible());
-        expect (! card.isExpanded());
+        expect (card.moreButton().isVisible() && ! card.isMoreShown());
 
-        for (const auto control : { dsp::StemControl::pan,
-                                    dsp::StemControl::lowCut,
-                                    dsp::StemControl::highCut,
-                                    dsp::StemControl::reverbSend,
-                                    dsp::StemControl::delaySend })
-            expect (! card.secondarySlider (control).isVisible(), "hidden until expanded");
-
-        const auto collapsed = card.getPreferredHeight();
-        int heightChanges = 0;
-        card.onPreferredHeightChanged = [&] { ++heightChanges; };
+        int mores = 0;
+        card.onMore = [&] { ++mores; };
         click (card.moreButton());
-        expect (card.isExpanded());
-        expect (card.getPreferredHeight() > collapsed);
-        expectEquals (heightChanges, 1);
+        expectEquals (mores, 1);
+        expect (! card.isMoreShown(), "the card only reports; the mix panel decides what is open");
+        card.setMoreShown (true);
+        expect (card.isMoreShown());
+
+        click (card.soloButton());
+        expectEquals (store.get (dsp::parameterIndex (dsp::Stem::vocals, dsp::StemControl::solo)), 1.0f);
+        store.resetToDefaults();
+        card.syncFromStore();
+        expect (! card.soloButton().getToggleState());
+
+        beginTest ("MixControls: the stem panel's knobs write the shown stem's own parameters, and follow a switch");
+        StemFxSection section (store);
+        section.setSize (900, 160);
+        section.showStem (dsp::Stem::vocals);
 
         for (const auto control : { dsp::StemControl::pan,
                                     dsp::StemControl::lowCut,
@@ -311,32 +345,70 @@ private:
                                     dsp::StemControl::reverbSend,
                                     dsp::StemControl::delaySend })
         {
-            auto& slider = card.secondarySlider (control);
-            expect (slider.isVisible(), "shown when expanded");
+            auto& knob = section.knob (control);
             const auto index = dsp::parameterIndex (dsp::Stem::vocals, control);
-            expectEquals (static_cast<float> (dsp::fromNormalised (index, static_cast<float> (slider.getValue()))),
+            expect (knob.isVisible());
+            expectEquals (knob.getParameterIndex(), index);
+            expectEquals (static_cast<float> (dsp::fromNormalised (index, static_cast<float> (knob.getValue()))),
                           dsp::parameterSpec (index).defaultValue,
                           "starts at the default");
         }
 
-        // The secondary controls write the vocals' own parameters, not another stem's.
-        card.secondarySlider (dsp::StemControl::pan)
-            .setValue (dsp::toNormalised (dsp::parameterIndex (dsp::Stem::vocals, dsp::StemControl::pan), -0.5f));
+        section.knob (dsp::StemControl::pan)
+            .setValue (dsp::toNormalised (dsp::parameterIndex (dsp::Stem::vocals, dsp::StemControl::pan), -0.5f),
+                       juce::sendNotificationSync);
         expectWithinAbsoluteError (
             store.get (dsp::parameterIndex (dsp::Stem::vocals, dsp::StemControl::pan)), -0.5f, 1.0e-3f);
         expectEquals (store.get (dsp::parameterIndex (dsp::Stem::drums, dsp::StemControl::pan)), 0.0f);
 
-        click (card.soloButton());
-        expectEquals (store.get (dsp::parameterIndex (dsp::Stem::vocals, dsp::StemControl::solo)), 1.0f);
-        store.resetToDefaults();
-        card.syncFromStore();
-        expect (! card.soloButton().getToggleState());
-        expectWithinAbsoluteError (
-            static_cast<float> (card.secondarySlider (dsp::StemControl::pan).getValue()), 0.5f, 1.0e-6f);
+        // A tab asks for another stem; once shown, the knobs are that stem's.
+        dsp::Stem chosen = dsp::Stem::vocals;
+        section.onStemChosen = [&] (dsp::Stem stem) { chosen = stem; };
+        click (section.stemTab (dsp::Stem::bass));
+        expect (chosen == dsp::Stem::bass);
+        section.showStem (chosen);
+        expect (section.stemTab (dsp::Stem::bass).getToggleState()
+                && ! section.stemTab (dsp::Stem::vocals).getToggleState());
+        expectEquals (section.knob (dsp::StemControl::highCut).getParameterIndex(),
+                      dsp::parameterIndex (dsp::Stem::bass, dsp::StemControl::highCut));
+        expectEquals (section.knob (dsp::StemControl::pan).getTitle(), juce::String ("Bass Pan"));
 
-        click (card.moreButton());
-        expect (! card.isExpanded());
-        expectEquals (card.getPreferredHeight(), collapsed);
+        store.resetToDefaults();
+        section.showStem (dsp::Stem::vocals);
+        expectWithinAbsoluteError (
+            static_cast<float> (section.knob (dsp::StemControl::pan).getValue()), 0.5f, 1.0e-6f, "centred again");
+
+        beginTest (
+            "MixPanel: More opens that stem's panel over the plates; the effects panel and the stem panel take turns");
+        MixService mix;
+        const auto stage = mix.stageFactory()(); // a processor exists: a song is "loaded", so the panel is enabled
+        MixPanel panel (mix);
+        panel.setSize (1100, 560);
+        panel.refresh();
+        expect (panel.isEnabled());
+        const auto plateTop = panel.stemCards()[1]->getBounds();
+        expect (panel.getOverlayBounds().isEmpty());
+
+        click (panel.stemCards()[1]->moreButton());
+        expect (panel.getShownStem() == dsp::Stem::bass && panel.stemPanel().isVisible());
+        expect (panel.stemCards()[1]->isMoreShown() && ! panel.stemCards()[0]->isMoreShown());
+        expect (panel.stemControls().getStem() == dsp::Stem::bass);
+        expect (! panel.getOverlayBounds().isEmpty() && panel.getOverlayBounds().getBottom() <= panel.getHeight());
+        expect (panel.stemCards()[1]->getBounds() == plateTop, "the faders keep their size: the panel lies over them");
+
+        click (panel.stemCards()[1]->moreButton());
+        expect (! panel.getShownStem() && ! panel.stemPanel().isVisible(), "More again closes it");
+
+        click (panel.stemCards()[3]->moreButton());
+        panel.setFxOpen (true);
+        expect (panel.isFxOpen() && ! panel.getShownStem() && ! panel.stemPanel().isVisible());
+        expect (panel.stemCards()[3]->getBounds().getHeight() == plateTop.getHeight());
+        panel.showStemControls (dsp::Stem::other);
+        expect (! panel.isFxOpen() && ! panel.fxPanel().isVisible());
+
+        expect (panel.closePanels());
+        expect (! panel.closePanels(), "nothing left to close");
+        expect (panel.getOverlayBounds().isEmpty());
     }
 
     void testMeters()
@@ -354,6 +426,63 @@ private:
         expectEquals (meter.getRms(), 0.25f);
         meter.clear();
         expectEquals (meter.getPeak(), 0.0f);
+
+        beginTest (
+            "MixControls: a stem fader's lit segments are green, then yellow from -12 dBFS, then red from -6 dBFS");
+        const auto at = [] (float db)
+        { return LightColumnSlider::meterColour (LevelMeter::position (juce::Decibels::decibelsToGain (db))); };
+        expect (at (-30.0f) == theme::meterGreen);
+        expect (at (-12.5f) == theme::meterGreen);
+        expect (at (-11.5f) == theme::meterYellow);
+        expect (at (-6.5f) == theme::meterYellow);
+        expect (at (-5.5f) == theme::levelHot);
+        expect (at (3.0f) == theme::levelHot);
+
+        beginTest ("MixControls: a stem fader is lit solidly from the bottom up to the peak, with no unlit segments in "
+                   "between");
+        dsp::ParameterStore store;
+        LightColumnSlider fader (store, dsp::parameterIndex (dsp::Stem::drums, dsp::StemControl::gain));
+        fader.setSize (StemCard::width, 320);
+        fader.setLevel (juce::Decibels::decibelsToGain (-8.0f)); // reaches the yellow zone
+        const auto image = fader.createComponentSnapshot (fader.getLocalBounds());
+
+        const auto sameColour = [] (juce::Colour a, juce::Colour b)
+        {
+            return std::abs (a.getRed() - b.getRed()) + std::abs (a.getGreen() - b.getGreen())
+                     + std::abs (a.getBlue() - b.getBlue())
+                 < 24;
+        };
+        const auto isLit = [&] (juce::Colour c)
+        {
+            return sameColour (c, theme::meterGreen) || sameColour (c, theme::meterYellow)
+                || sameColour (c, theme::levelHot);
+        };
+        const auto isUnlit = [&] (juce::Colour c)
+        { return sameColour (c, theme::gainSegment) || sameColour (c, theme::track); };
+
+        // Walk up the middle of the column: once an unlit segment appears, nothing above it may be lit.
+        int lit = 0, unlitSeen = 0, litAboveUnlit = 0;
+        bool yellowSeen = false;
+
+        for (int y = image.getHeight() - 1; y >= 0; --y)
+        {
+            const auto c = image.getPixelAt (image.getWidth() / 2, y);
+
+            if (isLit (c))
+            {
+                ++lit;
+                yellowSeen = yellowSeen || sameColour (c, theme::meterYellow);
+                litAboveUnlit += unlitSeen > 0 ? 1 : 0;
+            }
+            else if (isUnlit (c))
+            {
+                ++unlitSeen;
+            }
+        }
+
+        expect (lit > 50, "the column is lit: " + juce::String (lit));
+        expect (yellowSeen, "the top of an -8 dBFS peak is yellow");
+        expectEquals (litAboveUnlit, 0, "no lit segment floats above an unlit one");
     }
 
     void testMasterSection()
@@ -422,7 +551,8 @@ private:
 
         expectEquals (section.tempoEditor().getText(), juce::String ("120"));
         expect (section.noteLabel().getText().contains ("Not detected: using 120"), section.noteLabel().getText());
-        expect (! section.detectedButton().isVisible());
+        expect (section.detectedButton().isVisible() && ! section.detectedButton().isEnabled(),
+                "Detected stays in its place, off until the tempo is the user's own");
 
         section.tempoEditor().setText ("128.5", false);
         section.commitTempoText();
@@ -479,18 +609,19 @@ private:
         info.overridden = true;
         expectEquals (TempoFxSection::describeTempo (info, 90.0), juce::String ("Set by you (detected: 143.2)"));
         section.setTempoInfo (info);
-        expect (section.detectedButton().isVisible());
+        expect (section.detectedButton().isEnabled());
         click (section.detectedButton());
         expectEquals (cleared, 1);
         info.detected.reset();
         expectEquals (TempoFxSection::describeTempo (info, 90.0), juce::String ("Set by you (none detected)"));
 
-        // The delay division choice writes the store and follows it back.
-        section.divisionBox().setSelectedId (4, juce::sendNotificationSync);
-        expectEquals (store.get (dsp::parameterIndex (dsp::GlobalControl::delayDivision)), 3.0f);
+        // The delay division selector writes the store and follows it back.
+        section.divisionKnob().setValue (0.75, juce::sendNotificationSync);
+        expectEquals (store.get (dsp::parameterIndex (dsp::GlobalControl::delayDivision)),
+                      static_cast<float> (dsp::DelayDivision::eighthTriplet));
         store.resetToDefaults();
         section.syncFromStore();
-        expectEquals (section.divisionBox().getSelectedId(), static_cast<int> (dsp::DelayDivision::eighth) + 1);
+        expectWithinAbsoluteError (section.divisionKnob().getValue(), 0.25, 1.0e-9); // 1/8
     }
 
     void testMixPanel()
@@ -557,14 +688,17 @@ private:
         panel.refresh();
         expect (panel.master().isLimiterLit(), "the limiter indicator is lit");
 
-        beginTest ("MixControls: the note explains Original bypass and shared output protection");
+        beginTest ("MixControls: the note explains Original bypass, shared output protection, and a missing output");
         PlaybackView view;
         expect (MixPanel::describeNote (view).contains ("Original bypasses them"));
         expect (MixPanel::describeNote (view).contains ("output protection"));
         view.state = PlaybackState::playing;
+        view.device.state = audio::DeviceStatus::State::running;
         view.originalSelected = true;
         expect (MixPanel::describeNote (view).contains ("Original is playing and bypasses mix controls"));
         expect (MixPanel::describeNote (view).contains ("Output protection"));
+        view.device.state = audio::DeviceStatus::State::lost;
+        expect (MixPanel::describeNote (view).contains ("No audio output"), "nothing can be heard: say so first");
     }
 };
 

@@ -16,17 +16,27 @@
 #include "ui/AudioSettingsDialog.h"
 #include "ui/CacheDialog.h"
 #include "ui/ImportPanel.h"
+#include "ui/Keys.h"
 #include "ui/MixPanel.h"
 #include "ui/ReadinessPanel.h"
 #include "ui/SongPanel.h"
+#include "ui/TransportBar.h"
 
 #include <optional>
 
 namespace snds
 {
-/** Top-level content of the main window: the header, the worker readiness panel, the import
-    area (file choice, artwork confirmation, preparation progress, the library of prepared
-    songs), and the song panel. Import stays disabled until the worker reports that it is ready.
+/** Top-level content of the main window, drawn as a white room.
+
+    Two views share the room. The player (whenever a song is open): the stem plates either side of
+    the speaker (MixPanel around SongPanel), the bottom bar with the transport and the FX key that
+    opens the shared-effects drawer. The songs view (when nothing is open, while a song is imported,
+    or when asked for from the menu): the worker readiness panel and the import area (file choice,
+    artwork confirmation, preparation progress, the library of prepared songs). Import stays disabled
+    until the worker reports that it is ready.
+
+    The top bar names the open song and holds the menu: songs and import, Song cache, Audio settings,
+    Export diagnostics, Reset mix and fullscreen visuals.
 
     On start it quarantines job folders left behind by earlier runs, off the message thread.
 */
@@ -64,6 +74,9 @@ public:
     void paint (juce::Graphics&) override;
     void resized() override;
 
+    /** Escape closes an open mix panel (effects, or a stem's controls). */
+    bool keyPressed (const juce::KeyPress& key) override;
+
 private:
     void readinessFinished (const Readiness& result);
     void startQuarantine();
@@ -89,8 +102,12 @@ private:
     void removeLibraryItem (const LibraryItem& item);
     void showAudioSettings();
     void handleRecovery (RecoveryKind kind);
-    void layoutPage();
-    void paintPage (juce::Graphics& g);
+    void showMenu();
+    void showSongCard();
+    bool hasOpenSong() const;
+    bool isSongsViewShown() const;
+    void setSongsRequested (bool requested);
+    void updateFxKey();
     void applyTempoOverride (double bpm, const juce::String& mode);
     void clearTempoOverride();
 
@@ -103,38 +120,26 @@ private:
     Readiness readiness;
     std::unique_ptr<ReadinessChecker> checker;
 
-    /** The scrolling surface: everything below the window frame lives on it, so a short window
-        scrolls instead of clipping. */
-    class Page final : public juce::Component
-    {
-    public:
-        std::function<void (juce::Graphics&)> onPaint;
-        std::function<void()> onResized;
-        void paint (juce::Graphics& g) override
-        {
-            if (onPaint)
-                onPaint (g);
-        }
-        void resized() override
-        {
-            if (onResized)
-                onResized();
-        }
-    };
-
-    Page page;
-    juce::Viewport viewport;
-    juce::Rectangle<int> headerArea;
     ReadinessPanel readinessPanel;
     ImportPanel importPanel;
     std::unique_ptr<MixPanel> mixPanel; // only with audio
     SongPanel songPanel;
+    TransportBar transport;
     ErrorBanner noticeBanner; // app-level notices (renderer fallback); hidden when empty
-    juce::TextButton audioSettingsButton { "Audio settings..." };
-    juce::TextButton cacheButton { "Song cache..." };
-    juce::TextButton exportButton { "Export diagnostics..." };
+    GlyphButton menuButton { "Menu", GlyphButton::Glyph::menu, false };
+    GlyphButton songInfoButton { "Song details", GlyphButton::Glyph::info, false };
+    juce::String titleText; // the open song's name as the top bar shows it (shortened to fit)
+    int titleX = 0;
+    KeyButton backButton { "Back to the player" };
+    ToggleKey fxKey { "FX", ToggleKey::Icon::sliders };
     juce::Component::SafePointer<CacheWindow> cacheWindow;
     juce::Component::SafePointer<juce::Component> audioSettingsDialog;
+
+    bool songsRequested = false; // the songs view was asked for while a song is open
+    bool importAllowed = false;
+    bool diagnosticsAvailable = false;
+    juce::Rectangle<int> topBar, bottomPlate;
+    int floorY = 0;
 
     std::unique_ptr<CacheStore> cache;
     std::unique_ptr<OriginalLocations> originals;

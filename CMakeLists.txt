@@ -150,6 +150,8 @@ snds_target_sources(snds_core
     src/ui/ErrorBanner.h
     src/ui/ImportPanel.cpp
     src/ui/ImportPanel.h
+    src/ui/Keys.cpp
+    src/ui/Keys.h
     src/ui/RecentList.cpp
     src/ui/RecentList.h
     src/ui/MainComponent.cpp
@@ -162,20 +164,24 @@ snds_target_sources(snds_core
     src/ui/MixPanel.h
     src/ui/ReadinessPanel.cpp
     src/ui/ReadinessPanel.h
+    src/ui/SongCard.cpp
+    src/ui/SongCard.h
     src/ui/SongPanel.cpp
     src/ui/StemCard.cpp
     src/ui/StemCard.h
+    src/ui/StemFxSection.cpp
+    src/ui/StemFxSection.h
     src/ui/SongPanel.h
     src/ui/TempoFxSection.cpp
     src/ui/TempoFxSection.h
+    src/ui/Theme.cpp
+    src/ui/Theme.h
     src/ui/TransportBar.cpp
     src/ui/TransportBar.h)
 
 # Build metadata is attached to the one source that needs it. A target-level definition would
 # make every version bump recompile all of JUCE.
 set_property(SOURCE src/app/AppInfo.cpp APPEND PROPERTY COMPILE_DEFINITIONS
-    src/ui/Theme.cpp
-    src/ui/Theme.h
     SNDS_VERSION_STRING="${PROJECT_VERSION}"
     SNDS_JUCE_VERSION_STRING="${SNDS_JUCE_VERSION}")
 

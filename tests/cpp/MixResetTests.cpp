@@ -77,7 +77,7 @@ public:
         testSliderKeyboard();
         testToggleKeyboard();
         testDoubleClickAndMenu();
-        testComboBoxReset();
+        testDivisionReset();
         testFocusOrder();
         testResetMix();
     }
@@ -342,23 +342,27 @@ private:
         expectEquals (store.get (gain), -5.0f, "a disabled control ignores double-click");
     }
 
-    void testComboBoxReset()
+    void testDivisionReset()
     {
-        beginTest ("MixReset: the delay division returns to 1/8 with Delete or its menu");
+        beginTest ("MixReset: the delay division selector steps one position per key and returns to 1/8 with Delete or "
+                   "its menu");
         dsp::ParameterStore store;
         TempoFxSection section (store);
-        section.setSize (1000, 100);
+        section.setSize (1000, 160);
         const auto division = indexOf (dsp::GlobalControl::delayDivision);
+        auto& knob = section.divisionKnob();
 
-        section.divisionBox().setSelectedId (5, juce::sendNotificationSync);
-        expectEquals (store.get (division), 4.0f);
-        expect (section.divisionBox().keyPressed (key (juce::KeyPress::deleteKey)));
+        knob.setValue (1.0, juce::sendNotificationSync); // the last position
+        expectEquals (store.get (division), static_cast<float> (dsp::DelayDivision::sixteenth));
+        expect (knob.keyPressed (key (juce::KeyPress::deleteKey)));
         expectEquals (store.get (division), static_cast<float> (dsp::DelayDivision::eighth));
-        expectEquals (section.divisionBox().getSelectedId(), static_cast<int> (dsp::DelayDivision::eighth) + 1);
-        expect (section.divisionBox().resetText.contains ("1/8"), section.divisionBox().resetText);
+        expectWithinAbsoluteError (knob.getValue(), 0.25, 1.0e-9, "the selector shows 1/8 again");
 
-        section.divisionBox().setSelectedId (2, juce::sendNotificationSync);
-        section.divisionBox().onReset();
+        expect (knob.keyPressed (key (juce::KeyPress::upKey)));
+        expectEquals (
+            store.get (division), static_cast<float> (dsp::DelayDivision::dottedEighth), "one key, one position");
+
+        knob.performContextAction (ParameterSlider::menuReset);
         expectEquals (store.get (division), static_cast<float> (dsp::DelayDivision::eighth));
     }
 
@@ -377,10 +381,12 @@ private:
 
     void testFocusOrder()
     {
-        beginTest ("MixReset: Tab walks card by card, then master, tempo and effects, then Reset mix");
+        beginTest (
+            "MixReset: Tab walks card by card, then the open panel: master, tempo and effects, Reset mix, Close");
         MixService mix;
         const auto stage = mix.stageFactory()(); // a processor exists: a song is "loaded"
         MixPanel panel (mix);
+        panel.setFxOpen (true); // the effects panel holds the master, tempo and effects
         panel.setSize (1100, panel.getPreferredHeight());
         panel.refresh();
         expect (panel.isEnabled());
@@ -398,22 +404,24 @@ private:
                                            "Half time",     "Double time",
                                            "Reverb return", "Delay division",
                                            "Delay return",  "Delay feedback",
-                                           "Reset mix" };
+                                           "Reset mix",     "Close shared effects" };
         expectEquals (order.joinIntoString (" | "), expected.joinIntoString (" | "));
 
-        // An expanded card adds its five controls right after its own More button.
-        panel.stemCards()[1]->setExpanded (true);
-        const auto expanded = tabOrder (panel);
-        const auto more = expanded.indexOf ("Bass more controls");
-        expect (more >= 0);
-        expectEquals (expanded[more + 1], juce::String ("Bass Pan"));
-        expectEquals (expanded[more + 2], juce::String ("Bass Low cut"));
-        expectEquals (expanded[more + 3], juce::String ("Bass High cut"));
-        expectEquals (expanded[more + 4], juce::String ("Bass Reverb"));
-        expectEquals (expanded[more + 5], juce::String ("Bass Delay"));
-        expectEquals (expanded[more + 6], juce::String ("Other gain"));
+        // A stem's panel puts its five knobs after the cards, then the stem tabs and Close.
+        panel.showStemControls (dsp::Stem::bass);
+        const auto stemOrder = tabOrder (panel);
+        const auto last = stemOrder.indexOf ("Vocals more controls");
+        expect (last >= 0);
+        expectEquals (stemOrder[last + 1], juce::String ("Bass Pan"));
+        expectEquals (stemOrder[last + 2], juce::String ("Bass Low cut"));
+        expectEquals (stemOrder[last + 3], juce::String ("Bass High cut"));
+        expectEquals (stemOrder[last + 4], juce::String ("Bass Reverb"));
+        expectEquals (stemOrder[last + 5], juce::String ("Bass Delay"));
+        expectEquals (stemOrder[last + 6], juce::String ("Show the drums controls"));
+        expect (stemOrder.contains ("Close stem controls") && ! stemOrder.contains ("Master gain"));
+        panel.setFxOpen (true);
 
-        // The Detected button only takes focus when it is shown.
+        // The Detected button only takes focus when it is enabled (the tempo is the user's own).
         TempoFxSection::TempoInfo info;
         info.detected = 140.0;
         info.overridden = true;
@@ -515,7 +523,7 @@ private:
         expect (! panel.stemCards()[0]->muteButton().getToggleState());
         expect (! panel.stemCards()[1]->soloButton().getToggleState());
         expectEquals (panel.master().gainSlider().getParameterValue(), dsp::masterDefaultDb);
-        expectEquals (panel.tempoFx().divisionBox().getSelectedId(), static_cast<int> (dsp::DelayDivision::eighth) + 1);
+        expectWithinAbsoluteError (panel.tempoFx().divisionKnob().getValue(), 0.25, 1.0e-9); // 1/8
         expectEquals (panel.tempoFx().tempoEditor().getText(), juce::String ("143.2"));
 
         beginTest ("MixReset: the tempo a reset returns to is the user's setting, else the detected one, else 120");
