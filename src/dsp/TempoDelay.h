@@ -39,7 +39,8 @@ public:
     void prepare (double sampleRate);
 
     void setTempo (double bpm, DelayDivision division) noexcept;
-    void setFeedback (float feedback) noexcept;
+    /** The loop gain, clamped to 0..maxFeedback (the mix turns its 0..1 feedback amount into this). */
+    void setFeedback (float gain) noexcept;
     void setReturn (float gain) noexcept;
 
     /** Clears the lines and the loop filters; snaps time, feedback and return to their targets. */

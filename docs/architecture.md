@@ -230,8 +230,8 @@ bit while the limiter is idle (tested at 44.1/48/96/192 kHz).
 | `.reverbSend`, `.delaySend` | 0 to 1 | 0 | 20 ms |
 | `fx.reverb.return`, `fx.delay.return` | 0 to 1 | 1 | 20 ms |
 | `fx.delay.division` | 1/4, 1/8, dotted 1/8, 1/8T, 1/16 (0 to 4) | 1/8 | crossfade 50 ms |
-| `fx.delay.feedback` | 0 to **0.6** | 0.35 | 30 ms |
-| `master.gain` | -60 (= -inf) to +6 dB | 0 dB | 20 ms |
+| `fx.delay.feedback` | 0 to 1, an amount: the loop gain is amount x **0.6** (`maxFeedback`) | 0.6 (gain 0.36) | 30 ms |
+| `master.gain` | -60 (= -inf) to +6 dB | **-3 dB** (`masterDefaultDb`: headroom for the summed stems) | 20 ms |
 | `tempo.bpm` | 20 to 400 (`halveTempo`/`doubleTempo` helpers) | 120 | crossfade 50 ms |
 
 Mix state is **ephemeral**: nothing here is persisted. The app resets the `ParameterStore`

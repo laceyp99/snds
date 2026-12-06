@@ -66,7 +66,8 @@ bool allFinite (const std::vector<float>& v)
     return std::all_of (v.begin(), v.end(), [] (float x) { return std::isfinite (x); });
 }
 
-// A processor with four full-length input stems, driven in blocks.
+// A processor with four full-length input stems, driven in blocks. The master starts at 0 dB: these
+// tests measure the mix graph at unity. The -3 dB default master has a test of its own.
 struct Rig
 {
     explicit Rig (double sampleRate, int maxBlock = 256)
@@ -74,6 +75,7 @@ struct Rig
           mix (store),
           maxBlockFrames (maxBlock)
     {
+        store.set (GlobalControl::masterGain, 0.0f);
     }
 
     void start (int frames)
@@ -150,7 +152,7 @@ private:
 
     void testUnityDefaultNull()
     {
-        beginTest ("Unity default: the mix is the plain stem sum, bit for bit, with the limiter idle");
+        beginTest ("Stem defaults are transparent: with the master at 0 dB the mix is the plain stem sum, bit for bit");
 
         for (const auto rate : test::ratesFor ({ 44100.0, 96000.0 }, { 44100.0, 48000.0, 96000.0, 192000.0 }))
         {
@@ -158,7 +160,7 @@ private:
             {
                 Rig rig (rate);
                 const auto frames = static_cast<int> (rate * test::workload (0.25, 0.5));
-                fillNoise (rig, frames, 0.2f); // four of them stay below the ceiling
+                fillNoise (rig, frames, 0.2f); // four of them stay below the ceiling (the rig's master is 0 dB)
                 rig.start (frames);
 
                 juce::Random random (3);
@@ -185,6 +187,29 @@ private:
             }
         }
 
+        beginTest ("The default master (-3 dB) takes 3 dB off the stem sum from the first sample");
+
+        {
+            Rig rig (48000.0);
+            const auto frames = 12000;
+            fillNoise (rig, frames, 0.2f);
+            rig.store.set (GlobalControl::masterGain, masterDefaultDb);
+            rig.start (frames);
+            rig.run (0, frames);
+
+            const auto gain = juce::Decibels::decibelsToGain (masterDefaultDb);
+            float worst = 0.0f;
+
+            for (int i = 0; i < frames; ++i)
+            {
+                const auto at = static_cast<std::size_t> (i);
+                const auto sum = ((rig.in[0].left[at] + rig.in[1].left[at]) + rig.in[2].left[at]) + rig.in[3].left[at];
+                worst = std::max (worst, std::abs (rig.out.left[at] - sum * gain));
+            }
+
+            expect (worst < 1.0e-6f, "largest difference " + juce::String (worst));
+        }
+
         beginTest ("Defaults really are the documented defaults");
 
         {
@@ -200,7 +225,7 @@ private:
                 expectEquals (defaults.get (stem, StemControl::mute), 0.0f);
                 expectEquals (defaults.get (stem, StemControl::solo), 0.0f);
             }
-            expectEquals (defaults.get (GlobalControl::masterGain), 0.0f);
+            expectEquals (defaults.get (GlobalControl::masterGain), masterDefaultDb);
         }
     }
 
@@ -362,7 +387,7 @@ private:
             fillNoise (rig, frames, 0.6f);
             setAll (rig, StemControl::reverbSend, 1.0f);
             setAll (rig, StemControl::delaySend, 1.0f);
-            rig.store.set (GlobalControl::delayFeedback, maxFeedback);
+            rig.store.set (GlobalControl::delayFeedback, 1.0f); // the whole turn: loop gain maxFeedback
             rig.start (frames);
             rig.run (0, frames);
             expect (peakOf (rig.out.left) > 0.5f);
@@ -596,7 +621,7 @@ private:
                     rig.store.set (GlobalControl::tempoBpm, fast ? 400.0f : 120.0f);
                     rig.store.set (GlobalControl::delayDivision,
                                    static_cast<float> (fast ? DelayDivision::sixteenth : DelayDivision::eighth));
-                    rig.store.set (GlobalControl::delayFeedback, maxFeedback);
+                    rig.store.set (GlobalControl::delayFeedback, 1.0f); // the whole turn: loop gain maxFeedback
                     rig.store.set (GlobalControl::delayReturn, 1.0f);
                     rig.store.set (GlobalControl::reverbReturn, 1.0f);
                     rig.start (frames);
@@ -632,7 +657,7 @@ private:
             setAll (rig, StemControl::reverbSend, 1.0f);
             rig.store.set (GlobalControl::tempoBpm, 400.0f);
             rig.store.set (GlobalControl::delayDivision, static_cast<float> (DelayDivision::sixteenth));
-            rig.store.set (GlobalControl::delayFeedback, maxFeedback);
+            rig.store.set (GlobalControl::delayFeedback, 1.0f); // the whole turn: loop gain maxFeedback
             rig.store.set (GlobalControl::delayReturn, 1.0f);
             rig.store.set (GlobalControl::reverbReturn, 1.0f);
             rig.start (frames);
@@ -667,7 +692,7 @@ private:
             setAll (rig, StemControl::delaySend, 1.0f);
             rig.store.set (GlobalControl::tempoBpm, 400.0f);
             rig.store.set (GlobalControl::delayDivision, static_cast<float> (DelayDivision::sixteenth));
-            rig.store.set (GlobalControl::delayFeedback, maxFeedback);
+            rig.store.set (GlobalControl::delayFeedback, 1.0f); // the whole turn: loop gain maxFeedback
             rig.start (frames);
 
             const auto h = measure (rig, frames);

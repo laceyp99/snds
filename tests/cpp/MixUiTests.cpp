@@ -198,7 +198,8 @@ public:
         mix.parameters().set (dsp::GlobalControl::masterGain, 3.0f);
         mix.beginSong (143.5);
         expectEquals (mix.parameters().get (gainIndex (dsp::Stem::drums)), 0.0f);
-        expectEquals (mix.parameters().get (dsp::parameterIndex (dsp::GlobalControl::masterGain)), 0.0f);
+        expectEquals (mix.parameters().get (dsp::parameterIndex (dsp::GlobalControl::masterGain)),
+                      dsp::masterDefaultDb);
         expectEquals (mix.parameters().get (dsp::parameterIndex (dsp::GlobalControl::tempoBpm)), 143.5f);
 
         mix.endSong();

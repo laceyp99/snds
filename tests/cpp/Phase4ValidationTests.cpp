@@ -348,6 +348,7 @@ public:
         beginTest (
             "Phase4SoloUi: solo and mute pressed on the stem cards give the documented truth table in the real output");
         MixService mix;
+        mix.parameters().set (dsp::GlobalControl::masterGain, 0.0f); // unity: the output level is the stem sum
         audio::PlaybackEngine engine;
         engine.setMixStageFactory (mix.stageFactory());
         engine.prepare (static_cast<double> (rate), 512);
@@ -426,7 +427,10 @@ public:
             expect (! card->muteButton().getToggleState() && ! card->soloButton().getToggleState());
 
         const auto all = renderOffline (engine, 3600, 512).left.back();
-        expectWithinAbsoluteError (all, 0.15f, 3.0e-4f, "all four stems audible after Reset mix");
+        expectWithinAbsoluteError (all,
+                                   0.15f * juce::Decibels::decibelsToGain (dsp::masterDefaultDb),
+                                   3.0e-4f,
+                                   "all four stems audible after Reset mix, through the default -3 dB master");
     }
 };
 

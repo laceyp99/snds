@@ -77,9 +77,17 @@ inline constexpr float lowCutMinHz = 20.0f; // bypassed at this endpoint
 inline constexpr float lowCutMaxHz = 1000.0f;
 inline constexpr float highCutMinHz = 500.0f;
 inline constexpr float highCutMaxHz = 20000.0f; // bypassed at this endpoint
-// Lowered from 0.9 after measuring headroom: the loop's worst-case build-up is 1 / (1 - max), so
-// 0.6 keeps a resonant tone under 2.5x (0.9 allowed 10x and drove the limiter 40 dB).
+// The delay's largest loop gain. Lowered from 0.9 after measuring headroom: the loop's worst-case
+// build-up is 1 / (1 - max), so 0.6 keeps a resonant tone under 2.5x (0.9 allowed 10x and drove the
+// limiter 40 dB). The feedback parameter is an amount from 0 to 1 (shown 0 to 100 %) that scales up
+// to this gain, so the whole turn of the knob is usable and its top is the safe maximum.
 inline constexpr float maxFeedback = 0.6f;
+
+// The master starts 3 dB down: four separated stems summed at unity come back at about the level of
+// the (usually mastered-loud) original, and their peaks can land above it, so at 0 dB the limiter
+// works from the first bar. -3 dB leaves that headroom while keeping Stem Mix close to the Original
+// for A/B.
+inline constexpr float masterDefaultDb = -3.0f;
 inline constexpr float tempoMinBpm = 20.0f;
 inline constexpr float tempoMaxBpm = 400.0f;
 inline constexpr float tempoDefaultBpm = 120.0f;
@@ -317,8 +325,8 @@ constexpr ParameterSpec makeGlobalSpec (GlobalControl control) noexcept
                  S::linear,
                  U::percent,
                  0.0f,
-                 maxFeedback,
-                 0.35f,
+                 1.0f,
+                 0.6f, // a loop gain of 0.36
                  0.030f);
             break;
         case GlobalControl::delayReturn:
@@ -332,7 +340,7 @@ constexpr ParameterSpec makeGlobalSpec (GlobalControl control) noexcept
                  U::decibels,
                  gainMinDb,
                  gainMaxDb,
-                 0.0f,
+                 masterDefaultDb,
                  0.020f);
             break;
         case GlobalControl::tempoBpm:

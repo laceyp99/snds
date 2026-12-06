@@ -86,7 +86,9 @@ The audio always plays at the song's speed. Changing the tempo (below) never ret
 
 ## Remix
 
-New songs always start with the default mix: 0 dB, centered, no cuts, no effect sends, nothing
+New songs always start with the default mix: stems at 0 dB, the master at -3 dB (four stems summed
+at unity can be louder than the original, so this keeps the limiter out of the way), centered, no
+cuts, no effect sends, nothing
 muted or soloed. **The mix is not saved.** Closing the song or the app loses it.
 
 Each **stem card** has:

@@ -115,7 +115,8 @@ private:
             { indexOf (dsp::GlobalControl::reverbReturn), "50", 0.5f, 1e-3f },
             { indexOf (dsp::GlobalControl::delayReturn), "0", 0.0f, 0.0f },
             { indexOf (dsp::GlobalControl::delayFeedback), "45", 0.45f, 1e-3f },
-            { indexOf (dsp::GlobalControl::delayFeedback), "90", dsp::maxFeedback, 1e-3f }, // the safe maximum
+            { indexOf (dsp::GlobalControl::delayFeedback), "90", 0.9f, 1e-3f },
+            { indexOf (dsp::GlobalControl::delayFeedback), "150", 1.0f, 1e-3f }, // clamps to 100 %, the safe maximum
             { indexOf (dsp::GlobalControl::masterGain), "-3.5", -3.5f, 1e-3f },
         };
 
@@ -513,7 +514,7 @@ private:
         expectEquals (panel.stemCards()[0]->gainSlider().getParameterValue(), 0.0f);
         expect (! panel.stemCards()[0]->muteButton().getToggleState());
         expect (! panel.stemCards()[1]->soloButton().getToggleState());
-        expectEquals (panel.master().gainSlider().getParameterValue(), 0.0f);
+        expectEquals (panel.master().gainSlider().getParameterValue(), dsp::masterDefaultDb);
         expectEquals (panel.tempoFx().divisionBox().getSelectedId(), static_cast<int> (dsp::DelayDivision::eighth) + 1);
         expectEquals (panel.tempoFx().tempoEditor().getText(), juce::String ("143.2"));
 
