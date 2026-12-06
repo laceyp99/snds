@@ -5,6 +5,7 @@
 #include "ui/FullscreenVisuals.h"
 #include "ui/SongCard.h"
 #include "ui/SongPanel.h"
+#include "ui/Theme.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -541,6 +542,12 @@ private:
         expect (panel.getVisualHost().isOccluded(), "covered at once, before the next tick");
         panel.tickVisuals();
         expect (panel.getVisualHost().isOccluded());
+
+        // The stand-in the host paints while covered keeps the dust cap round: surround in the corners.
+        const auto standIn = panel.getVisualHost().createComponentSnapshot (panel.getVisualHost().getLocalBounds());
+        const auto middle = standIn.getPixelAt (standIn.getWidth() / 2, standIn.getHeight() / 2);
+        expect (standIn.getPixelAt (1, 1) == theme::coneCentre, "a corner shows the cone, not square artwork");
+        expect (middle != theme::coneCentre && middle != juce::Colours::black, "the middle shows the artwork");
         panel.setCoveredArea (juce::Rectangle<int> (0, cap.getBottom() + 4, panel.getWidth(), 40));
         expect (! panel.getVisualHost().isOccluded(), "a panel below the cap leaves it alone");
         panel.setCoveredArea ({});
