@@ -158,6 +158,11 @@ MainComponent::MainComponent (WorkerLocation location,
             if (status.state == SessionState::failed)
                 setSongsRequested (true); // the import area explains what went wrong
 
+            // The artwork question needs the import area's full height, and the window does not
+            // scroll: fold the worker details away so they cannot push it off the bottom.
+            if (status.state == SessionState::awaitingArtwork)
+                readinessPanel.setDetailsShown (false);
+
             if (status.justPrepared)
                 requestWindowAttention (*this);
         };
