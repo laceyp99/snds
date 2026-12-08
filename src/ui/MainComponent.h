@@ -104,7 +104,8 @@ private:
     void handleRecovery (RecoveryKind kind);
     void showMenu();
     void showSongCard();
-    void refreshSongCard(); // an open card shows the song's current details, or closes with no song
+    void refreshSongCard(); // an open card reopens with the song's current details
+    bool closeSongCard();   // true when a card was open
     bool hasOpenSong() const;
     bool isSongsViewShown() const;
     void setSongsRequested (bool requested);

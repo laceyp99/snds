@@ -200,8 +200,8 @@ MainComponent::MainComponent (WorkerLocation location,
 
             refreshLibrary();
             updateActionsAllowed();
-            refreshSongCard(); // nothing to describe: closes an open card
-            resized();         // nothing open: the songs view
+            closeSongCard(); // nothing to describe
+            resized();       // nothing open: the songs view
         };
 
         session->onBpmChanged = [this] (const OpenSong& song)
@@ -757,6 +757,10 @@ bool MainComponent::isSongsViewShown() const
 void MainComponent::setSongsRequested (bool requested)
 {
     songsRequested = requested;
+
+    if (requested)
+        closeSongCard(); // a failed Locate from the card: its (i) is hidden in the songs view
+
     resized();
 }
 
@@ -783,16 +787,26 @@ void MainComponent::showSongCard()
     songCardBox = &juce::CallOutBox::launchAsynchronously (std::move (card), songInfoButton.getScreenBounds(), nullptr);
 }
 
-void MainComponent::refreshSongCard()
+bool MainComponent::closeSongCard()
 {
     if (songCardBox == nullptr)
-        return;
+        return false;
 
-    // The card copies the details when it opens, so replace it. Hidden now; it goes on the next message.
+    // Esc or a click outside can already have ended it; it is deleted a message later.
+    const bool wasOpen = songCardBox->isCurrentlyModal();
+
+    // Hidden now; it goes on the next message.
     songCardBox->setVisible (false);
     songCardBox->dismiss();
     songCardBox = nullptr;
-    showSongCard();
+    return wasOpen;
+}
+
+void MainComponent::refreshSongCard()
+{
+    // The card copies the details when it opens, so replace it.
+    if (closeSongCard() && ! isSongsViewShown())
+        showSongCard();
 }
 
 void MainComponent::showMenu()
