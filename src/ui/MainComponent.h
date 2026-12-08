@@ -104,6 +104,7 @@ private:
     void handleRecovery (RecoveryKind kind);
     void showMenu();
     void showSongCard();
+    void refreshSongCard(); // an open card shows the song's current details, or closes with no song
     bool hasOpenSong() const;
     bool isSongsViewShown() const;
     void setSongsRequested (bool requested);
@@ -134,6 +135,7 @@ private:
     ToggleKey fxKey { "FX", ToggleKey::Icon::sliders };
     juce::Component::SafePointer<CacheWindow> cacheWindow;
     juce::Component::SafePointer<juce::Component> audioSettingsDialog;
+    juce::Component::SafePointer<juce::CallOutBox> songCardBox; // the open song card, if any
 
     bool songsRequested = false; // the songs view was asked for while a song is open
     bool importAllowed = false;

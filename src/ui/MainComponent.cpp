@@ -182,6 +182,7 @@ MainComponent::MainComponent (WorkerLocation location,
             refreshLibrary();
             updateActionsAllowed();
             setSongsRequested (false); // straight to the player
+            refreshSongCard();         // a Locate that just passed: an open card shows the original
         };
 
         session->onSongClosed = [this]
@@ -199,7 +200,8 @@ MainComponent::MainComponent (WorkerLocation location,
 
             refreshLibrary();
             updateActionsAllowed();
-            resized(); // nothing open: the songs view
+            refreshSongCard(); // nothing to describe: closes an open card
+            resized();         // nothing open: the songs view
         };
 
         session->onBpmChanged = [this] (const OpenSong& song)
@@ -778,7 +780,19 @@ void MainComponent::showSongCard()
     card->onLocateOriginal = [this] { chooseOriginalFile(); };
 
     // On the desktop (no parent), so the card can lie over the speaker's GL surface.
-    juce::CallOutBox::launchAsynchronously (std::move (card), songInfoButton.getScreenBounds(), nullptr);
+    songCardBox = &juce::CallOutBox::launchAsynchronously (std::move (card), songInfoButton.getScreenBounds(), nullptr);
+}
+
+void MainComponent::refreshSongCard()
+{
+    if (songCardBox == nullptr)
+        return;
+
+    // The card copies the details when it opens, so replace it. Hidden now; it goes on the next message.
+    songCardBox->setVisible (false);
+    songCardBox->dismiss();
+    songCardBox = nullptr;
+    showSongCard();
 }
 
 void MainComponent::showMenu()
