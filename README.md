@@ -1,5 +1,7 @@
 # SNDS
 
+<img src="resources/icon/snds-icon.png" alt="SNDS app icon: a woofer above the SNDS wordmark" width="128">
+
 SNDS is a local visual remix instrument for Windows 11 x64. You open a WAV or MP3, SNDS
 separates it on your machine into vocals, drums, bass, and other with a pinned Demucs
 `htdemucs` model, and you remix the stems while the artwork reacts to what you hear.
