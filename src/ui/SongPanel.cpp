@@ -2,6 +2,7 @@
 
 #include "model/Artwork.h"
 #include "rendering/VisualStatus.h"
+#include "ui/Theme.h"
 
 #include <cmath>
 
@@ -9,10 +10,15 @@ namespace snds
 {
 namespace
 {
-constexpr int padding = 16;
-constexpr int detailHeight = 44;
-constexpr int controlsHeight = 28;
+constexpr int controlsHeight = 40;
 constexpr int visualsTickHz = 30;
+constexpr float cabinetAspect = 300.0f / 378.0f; // width / height
+constexpr int maxCabinetWidth = 380;
+constexpr float capShare = 0.34f; // the dust cap's share of the woofer's diameter
+
+const juce::Colour walnutDark (0xff553620);
+const juce::Colour walnutLight (0xff7d5434);
+const juce::Colour baffleColour (0xff161514);
 } // namespace
 
 juce::String formatDuration (double seconds)
@@ -30,23 +36,27 @@ SongPanel::SongPanel (rendering::RenderOverrides overrides, rendering::VisualHos
             onLocateOriginal();
     };
     addChildComponent (locateButton);
-    addAndMakeVisible (transport);
 
     addChildComponent (visualHost); // shown with the first song; started once the panel is on screen
 
     effectsToggle.setToggleState (visuals.getSettings().effectsEnabled, juce::dontSendNotification);
+    effectsToggle.setTitle ("Visual effects");
     effectsToggle.setTooltip ("Turn the artwork effects on or off");
     effectsToggle.onClick = [this] { visuals.setEffectsEnabled (effectsToggle.getToggleState()); };
     addAndMakeVisible (effectsToggle);
 
-    intensityLabel.setText ("Intensity", juce::dontSendNotification);
-    intensityLabel.setFont (juce::FontOptions (13.0f));
+    intensityLabel.setText ("INTENSITY", juce::dontSendNotification);
+    intensityLabel.setFont (juce::FontOptions (10.5f, juce::Font::bold).withKerningFactor (0.16f));
+    intensityLabel.setColour (juce::Label::textColourId, theme::inkMuted);
+    intensityLabel.setJustificationType (juce::Justification::centredRight);
     addAndMakeVisible (intensityLabel);
 
     intensitySlider.setRange (0.0, 100.0, 1.0);
     intensitySlider.setSliderStyle (juce::Slider::LinearHorizontal);
-    intensitySlider.setTextBoxStyle (juce::Slider::TextBoxRight, false, 44, 22);
+    intensitySlider.setTextBoxStyle (juce::Slider::NoTextBox, false, 0, 0);
+    intensitySlider.setPopupDisplayEnabled (true, true, nullptr); // the value shows while dragging
     intensitySlider.setTextValueSuffix ("%");
+    intensitySlider.setTitle ("Visual intensity");
     intensitySlider.setTooltip ("How strongly the artwork reacts to the music");
     intensitySlider.setValue (static_cast<double> (visuals.getSettings().intensity) * 100.0,
                               juce::dontSendNotification);
@@ -58,11 +68,6 @@ SongPanel::SongPanel (rendering::RenderOverrides overrides, rendering::VisualHos
     fullscreenButton.onClick = [this] { enterFullscreen(); };
     fullscreenButton.setEnabled (false);
     addAndMakeVisible (fullscreenButton);
-
-    detailLabel.setFont (juce::FontOptions (11.0f));
-    detailLabel.setJustificationType (juce::Justification::topLeft);
-    detailLabel.setMinimumHorizontalScale (1.0f);
-    addAndMakeVisible (detailLabel);
 
     visualHost.setFallbackListener (
         [this] (const rendering::FallbackEvent& event)
@@ -108,11 +113,7 @@ void SongPanel::setSong (const std::optional<OpenSong>& newSong)
     }
 
     refreshTheme();
-
-    rendering::ArtworkInput input;
-    input.image = artwork;
-    input.palette = rendering::derivePalette (artwork);
-    visualHost.setArtwork (input);
+    pushArtwork();
     visuals.reset(); // a new song starts from the plain artwork
 
     visualHost.setVisible (song.has_value() || visualHost.isStarted());
@@ -125,6 +126,25 @@ void SongPanel::setSong (const std::optional<OpenSong>& newSong)
     resized();
     repaint();
     updateDetail();
+}
+
+void SongPanel::setCoveredArea (juce::Rectangle<int> area)
+{
+    coveredArea = area;
+
+    // At once, not on the next tick: a frame of the GL surface over the panel would show.
+    if (fullscreen == nullptr)
+        visualHost.setOccluded (! isHostFullyInView() || visualHost.getBounds().intersects (coveredArea));
+}
+
+void SongPanel::pushArtwork()
+{
+    rendering::ArtworkInput input;
+    input.image = artwork;
+    input.palette = rendering::derivePalette (artwork);
+    input.circular = fullscreen == nullptr; // the dust cap; fullscreen shows the whole picture
+    input.surround = theme::coneCentre;
+    visualHost.setArtwork (input);
 }
 
 //==============================================================================
@@ -158,9 +178,6 @@ void SongPanel::applyTheme()
 
     style (intensitySlider, juce::Slider::thumbColourId, theme.accent);
     style (intensitySlider, juce::Slider::trackColourId, theme.accent);
-    style (effectsToggle, juce::ToggleButton::tickColourId, theme.accent);
-    style (fullscreenButton, juce::TextButton::buttonColourId, theme.accent);
-    style (fullscreenButton, juce::TextButton::textColourOffId, theme.onAccent);
 
     if (fullscreen != nullptr)
         fullscreen->getContent().setTheme (theme);
@@ -206,7 +223,6 @@ void SongPanel::updateDetail()
                                              visualHost.events(),
                                              visuals.getSettings().staticMode,
                                              visuals.getSettings().effectsEnabled);
-    detailLabel.setText (detailText, juce::dontSendNotification);
 
     if (fullscreen != nullptr)
         fullscreen->getContent().setStatusText (detailText);
@@ -224,7 +240,7 @@ void SongPanel::tickVisuals()
     }
 
     if (fullscreen == nullptr)
-        visualHost.setOccluded (! isHostFullyInView());
+        visualHost.setOccluded (! isHostFullyInView() || visualHost.getBounds().intersects (coveredArea));
 
     // What the user has chosen on the transport, and whether music is actually playing.
     const auto view = viewSource ? viewSource() : PlaybackView();
@@ -240,6 +256,17 @@ void SongPanel::tickVisuals()
     // A still picture has nothing to animate: skip the work (the Original, or the static tier).
     if (visualHost.tier() != rendering::RenderTier::staticImage)
         visuals.update (snapshot, clockMs());
+
+    // The cone follows the same eased drums pulse and bass depth as the picture (still when static).
+    const auto effects = visualHost.currentEffects();
+    const auto target =
+        juce::jlimit (0.0f, 1.0f, (effects.scale - 1.0f) / rendering::limits::scale * 0.6f + effects.depth * 0.5f);
+
+    if (std::abs (target - excursion) > 0.003f)
+    {
+        excursion = target;
+        repaint (wooferBounds());
+    }
 
     if (++ticksSinceDetail >= visualsTickHz / 2)
         updateDetail();
@@ -283,6 +310,7 @@ void SongPanel::enterFullscreen()
     content->setTheme (theme);
     fullscreen = std::make_unique<FullscreenVisualsWindow> (std::move (content), this, useKioskMode);
     fullscreen->onExit = leave;
+    pushArtwork(); // the whole picture on the big screen
 }
 
 void SongPanel::exitFullscreen()
@@ -292,106 +320,207 @@ void SongPanel::exitFullscreen()
 
     fullscreen.reset(); // hands the visuals back (the content releases the host)
     addAndMakeVisible (visualHost);
+    pushArtwork(); // back in the dust cap
     resized();
     syncVisualControls(); // the screen has its own controls for the same two settings
     repaint();
 }
 
 //==============================================================================
+juce::Rectangle<int> SongPanel::wooferBounds() const
+{
+    return woofer.expanded (2.0f).getSmallestIntegerContainer();
+}
+
+void SongPanel::paintSpeaker (juce::Graphics& g)
+{
+    const auto shell = cabinet.toFloat();
+    const auto w = shell.getWidth();
+
+    // One soft contact shadow, and the feet.
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0x2a28231a),
+                                             shell.getCentreX(),
+                                             shell.getBottom() + 4.0f,
+                                             juce::Colour (0x0028231a),
+                                             shell.getCentreX() + w * 0.6f,
+                                             shell.getBottom() + 4.0f,
+                                             true));
+    g.fillEllipse (
+        juce::Rectangle<float> (w * 1.2f, 20.0f).withCentre ({ shell.getCentreX(), shell.getBottom() + 4.0f }));
+    g.setColour (juce::Colour (0xff151312));
+    g.fillRoundedRectangle (shell.getX() + w * 0.11f, shell.getBottom() - 2.0f, w * 0.15f, 8.0f, 2.0f);
+    g.fillRoundedRectangle (shell.getRight() - w * 0.26f, shell.getBottom() - 2.0f, w * 0.15f, 8.0f, 2.0f);
+
+    // The walnut shell with a light grain.
+    const auto corner = w * 0.04f;
+    juce::ColourGradient wood (
+        walnutDark, shell.getX(), 0.0f, walnutDark.brighter (0.05f), shell.getRight(), 0.0f, false);
+    wood.addColour (0.45, walnutLight);
+    wood.addColour (0.7, walnutLight.darker (0.12f));
+    g.setGradientFill (wood);
+    g.fillRoundedRectangle (shell, corner);
+
+    {
+        const juce::Graphics::ScopedSaveState state (g);
+        juce::Path clip;
+        clip.addRoundedRectangle (shell, corner);
+        g.reduceClipRegion (clip);
+        g.setColour (juce::Colours::black.withAlpha (0.07f));
+
+        for (float x = shell.getX() + 3.0f; x < shell.getRight(); x += 7.0f)
+            g.drawLine (x, shell.getY(), x + shell.getHeight() * 0.035f, shell.getBottom(), 1.2f);
+    }
+
+    // The front baffle, the tweeter and the badge.
+    g.setColour (baffleColour);
+    g.fillRoundedRectangle (baffle, corner * 0.5f);
+
+    const auto tw = tweeter;
+    g.setGradientFill (juce::ColourGradient (
+        juce::Colour (0xff2c2c2e), tw.getCentre(), juce::Colour (0xff141414), tw.getTopLeft(), true));
+    g.fillEllipse (tw);
+    g.setColour (juce::Colour (0xff0d0d0e));
+    g.drawEllipse (tw.reduced (tw.getWidth() * 0.18f), 1.5f);
+    g.setGradientFill (juce::ColourGradient (juce::Colour (0xff6a6a6d),
+                                             tw.getCentre().translated (-tw.getWidth() * 0.06f, -tw.getWidth() * 0.06f),
+                                             juce::Colour (0xff222224),
+                                             tw.getCentre().translated (tw.getWidth() * 0.15f, tw.getWidth() * 0.15f),
+                                             true));
+    g.fillEllipse (tw.reduced (tw.getWidth() * 0.34f));
+
+    g.setColour (juce::Colour (0xff6d665c));
+    g.setFont (juce::FontOptions (juce::jmax (8.0f, w * 0.03f), juce::Font::bold).withKerningFactor (0.3f));
+    g.drawText ("SNDS",
+                juce::Rectangle<float> (baffle.getRight() - w * 0.24f, tw.getCentreY() - 8.0f, w * 0.2f, 16.0f),
+                juce::Justification::centredRight);
+
+    // The woofer: basket, rubber surround, then the cone, pushed out by the music.
+    const auto centre = woofer.getCentre();
+    const auto r = woofer.getWidth() * 0.5f;
+    juce::ColourGradient basket (
+        juce::Colour (0xff2b2c2f), centre.x, centre.y, juce::Colour (0xff111111), centre.x + r, centre.y, true);
+    basket.addColour (0.72, juce::Colour (0xff1c1d20));
+    basket.addColour (0.95, juce::Colour (0xff2e2f33));
+    g.setGradientFill (basket);
+    g.fillEllipse (woofer);
+
+    for (const auto angle : { 0.25f, 0.75f, 1.25f, 1.75f })
+    {
+        const auto bolt = centre.getPointOnCircumference (r * 0.93f, angle * juce::MathConstants<float>::pi);
+        g.setColour (juce::Colour (0xff4a4b50));
+        g.fillEllipse (juce::Rectangle<float> (r * 0.07f, r * 0.07f).withCentre (bolt));
+    }
+
+    const auto surround = woofer.reduced (r * 0.14f);
+    juce::ColourGradient rubber (juce::Colour (0xff0d0d0e),
+                                 centre.x,
+                                 centre.y,
+                                 juce::Colour (0xff1a1a1c),
+                                 centre.x + surround.getWidth() * 0.5f,
+                                 centre.y,
+                                 true);
+    rubber.addColour (0.8, juce::Colour (0xff2f3034));
+    rubber.addColour (0.88, juce::Colour (0xff3d3e43));
+    g.setGradientFill (rubber);
+    g.fillEllipse (surround);
+
+    const auto coneRadius = r * 0.66f * (1.0f + 0.035f * excursion);
+    const auto capRadius = cap.getWidth() * 0.5f;
+    juce::ColourGradient cone (
+        theme::coneCentre, centre.x, centre.y, juce::Colour (0xff27282b), centre.x + coneRadius, centre.y, true);
+    cone.addColour (juce::jlimit (0.0, 0.95, static_cast<double> (capRadius * 1.25f / coneRadius)), theme::coneCentre);
+    g.setGradientFill (cone);
+    g.fillEllipse (juce::Rectangle<float> (coneRadius * 2.0f, coneRadius * 2.0f).withCentre (centre));
+
+    g.setColour (juce::Colours::white.withAlpha (0.025f + 0.02f * excursion));
+
+    for (auto ring = capRadius * 1.5f; ring < coneRadius - 3.0f; ring += 6.0f)
+        g.drawEllipse (juce::Rectangle<float> (ring * 2.0f, ring * 2.0f).withCentre (centre), 1.0f);
+
+    if (! song) // nothing in the dust cap yet
+    {
+        g.setColour (juce::Colour (0xff1e1e21));
+        g.fillEllipse (cap);
+    }
+}
+
 void SongPanel::paint (juce::Graphics& g)
 {
-    const auto text = findColour (juce::Label::textColourId);
-    g.setColour (theme.fromArtwork ? theme.panelBackground : basePanelColour());
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+    if (! cabinet.isEmpty())
+        paintSpeaker (g);
 
-    auto content = getLocalBounds().reduced (padding);
-    content.removeFromBottom (TransportBar::preferredHeight + 8);
-
-    if (! song)
+    // Only when it needs action: the original is unavailable (Locate Original sits beside this).
+    if (! warningArea.isEmpty() && song && ! song->originalAvailable)
     {
-        g.setColour (text);
-        g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-        g.drawText ("Player", content.removeFromTop (28), juce::Justification::centredLeft);
-        g.setColour (text.withAlpha (0.7f));
-        g.setFont (juce::FontOptions (15.0f));
-        g.drawText ("No song loaded.", content.removeFromTop (24), juce::Justification::centredLeft);
-        return;
-    }
-
-    const auto& metadata = song->song();
-    content.removeFromLeft (artworkSize + padding); // the visuals (a child component) and their detail line
-
-    g.setColour (text);
-    g.setFont (juce::FontOptions (20.0f, juce::Font::bold));
-    const auto titleArea = content.removeFromTop (28);
-    g.drawText (metadata.source.fileName, titleArea, juce::Justification::centredLeft, true);
-
-    if (theme.fromArtwork) // a short accent rule under the title, in the artwork's own colour
-    {
-        g.setColour (theme.accent);
-        g.fillRect (titleArea.getX(), titleArea.getBottom(), 56, 2);
-        g.setColour (text);
-    }
-
-    g.setColour (text.withAlpha (0.8f));
-    g.setFont (juce::FontOptions (14.0f));
-
-    const auto tempo = song->bpmIsDefault() ? juce::String ("Tempo: not detected, using 120 BPM until you set one")
-                                            : "Tempo: " + juce::String (song->song().effectiveBpm(), 1) + " BPM";
-    const auto device = metadata.worker.device == "cuda" ? "GPU" : "CPU";
-
-    for (const auto& line :
-         { formatDuration (metadata.source.durationSeconds) + "  -  " + juce::String (metadata.source.sampleRate)
-               + " Hz  -  " + (metadata.source.channels == 1 ? "mono" : "stereo") + "  -  "
-               + metadata.source.container.toUpperCase(),
-           tempo,
-           "Stems ready: drums, bass, other, vocals (prepared on the " + juce::String (device) + ")" })
-        g.drawText (line, content.removeFromTop (22), juce::Justification::centredLeft, true);
-
-    content.removeFromTop (6);
-
-    if (song->originalAvailable)
-    {
-        g.drawText ("Original: " + song->originalFile.getFullPathName(),
-                    content.removeFromTop (22),
-                    juce::Justification::centredLeft,
+        g.setColour (theme::warning);
+        g.setFont (juce::FontOptions (12.0f));
+        g.drawText ("Original unavailable. " + song->originalNote,
+                    warningArea.withTrimmedRight (10),
+                    juce::Justification::centredRight,
                     true);
-    }
-    else
-    {
-        g.setColour (juce::Colour (0xffd29922));
-        g.drawFittedText (
-            "Original unavailable. " + song->originalNote, content.removeFromTop (44), juce::Justification::topLeft, 2);
     }
 }
 
 void SongPanel::resized()
 {
-    auto content = getLocalBounds().reduced (padding);
-    transport.setBounds (content.removeFromBottom (TransportBar::preferredHeight));
-    content.removeFromBottom (8);
+    auto area = getLocalBounds();
 
-    // Left column: the visuals, and under them the renderer detail line.
-    auto left = content.removeFromLeft (artworkSize);
+    // Only when the original is unavailable: why, with Locate Original beside it, under the controls.
+    const bool locating = song.has_value() && ! song->originalAvailable;
+    warningArea = {};
+
+    if (locating)
+    {
+        auto row = area.removeFromBottom (28).withSizeKeepingCentre (juce::jmin (area.getWidth(), 620), 28);
+        locateButton.setBounds (row.removeFromRight (170).withSizeKeepingCentre (170, 26));
+        warningArea = row;
+        area.removeFromBottom (8);
+    }
+
+    // One quiet row: the VISUALS key, intensity, and a fullscreen icon.
+    auto controls = area.removeFromBottom (controlsHeight)
+                        .withSizeKeepingCentre (juce::jmin (area.getWidth(), 420), controlsHeight);
+    effectsToggle.setBounds (controls.removeFromLeft (118).withSizeKeepingCentre (118, 36));
+    controls.removeFromLeft (14);
+    fullscreenButton.setBounds (controls.removeFromRight (34).withSizeKeepingCentre (34, 34));
+    controls.removeFromRight (14);
+    intensityLabel.setVisible (controls.getWidth() >= 200); // narrow: the slider keeps the room (its tooltip names it)
+
+    if (intensityLabel.isVisible())
+        intensityLabel.setBounds (controls.removeFromLeft (80));
+
+    intensitySlider.setBounds (controls.withSizeKeepingCentre (controls.getWidth(), 24));
+    area.removeFromBottom (22); // floor between the feet and the controls
+
+    // The cabinet: as large as fits, keeping its shape, standing on the bottom of the area.
+    auto height = static_cast<float> (area.getHeight());
+    auto width = height * cabinetAspect;
+
+    if (width > static_cast<float> (juce::jmin (area.getWidth(), maxCabinetWidth)))
+    {
+        width = static_cast<float> (juce::jmin (area.getWidth(), maxCabinetWidth));
+        height = width / cabinetAspect;
+    }
+
+    cabinet = juce::Rectangle<float> (width, height)
+                  .withCentre ({ static_cast<float> (area.getCentreX()), 0.0f })
+                  .withBottomY (static_cast<float> (area.getBottom()))
+                  .getSmallestIntegerContainer();
+
+    const auto shell = cabinet.toFloat();
+    baffle = shell.reduced (shell.getWidth() * 0.047f);
+    const auto wooferSize = baffle.getWidth() * 0.92f;
+    woofer =
+        juce::Rectangle<float> (wooferSize, wooferSize)
+            .withCentre ({ baffle.getCentreX(), baffle.getBottom() - baffle.getWidth() * 0.04f - wooferSize * 0.5f });
+    const auto tweeterSize = shell.getWidth() * 0.17f;
+    tweeter = juce::Rectangle<float> (tweeterSize, tweeterSize)
+                  .withCentre ({ baffle.getCentreX(), baffle.getY() + (woofer.getY() - baffle.getY()) * 0.5f });
+
+    const auto capSize = std::floor (wooferSize * capShare * 0.5f) * 2.0f;
+    cap = juce::Rectangle<float> (capSize, capSize).withCentre (woofer.getCentre());
 
     if (fullscreen == nullptr)
-        visualHost.setBounds (left.removeFromTop (artworkSize));
-    else
-        left.removeFromTop (artworkSize);
-
-    left.removeFromTop (4);
-    detailLabel.setBounds (left.removeFromTop (detailHeight));
-    content.removeFromLeft (padding);
-
-    // Right column, from the bottom: the visual controls, then Locate Original.
-    auto controls = content.removeFromBottom (controlsHeight);
-    effectsToggle.setBounds (controls.removeFromLeft (80));
-    intensityLabel.setBounds (controls.removeFromLeft (62));
-    fullscreenButton.setBounds (controls.removeFromRight (100));
-    controls.removeFromRight (8);
-    intensitySlider.setBounds (controls.reduced (0, 2));
-
-    content.removeFromBottom (4);
-    locateButton.setBounds (content.removeFromBottom (32).removeFromLeft (190));
+        visualHost.setBounds (cap.getSmallestIntegerContainer());
 }
 } // namespace snds

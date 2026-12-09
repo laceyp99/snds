@@ -37,6 +37,8 @@ void CpuRenderer::drawFrame (juce::Graphics& g,
                              const ArtworkInput& artwork,
                              const EffectParams& effects)
 {
+    const juce::Graphics::ScopedSaveState state (g);
+    StaticRenderer::applyFrame (g, bounds, artwork);
     g.fillAll (juce::Colours::black);
 
     if (! artwork.isValid())
@@ -47,7 +49,6 @@ void CpuRenderer::drawFrame (juce::Graphics& g,
     if (fit.isEmpty())
         return;
 
-    const juce::Graphics::ScopedSaveState state (g);
     g.reduceClipRegion (fit.getSmallestIntegerContainer());
 
     // Zoom and push-in grow the picture inside its own frame, drift moves it a little sideways.

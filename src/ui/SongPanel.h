@@ -10,25 +10,27 @@
 #include "rendering/VisualController.h"
 #include "rendering/VisualHost.h"
 #include "ui/FullscreenVisuals.h"
-#include "ui/TransportBar.h"
+#include "ui/Keys.h"
 
 #include <functional>
 #include <optional>
 
 namespace snds
 {
-/** The player: what is open, with its reactive artwork, tempo, compute device, and the state of its
-    stems and original, above the transport bar. The original-missing state and Locate Original
-    show here; whether A/B works is the transport bar's business.
+/** The player: a speaker cabinet standing in the room, with the open song's reactive artwork as the
+    woofer's dust cap. The cone moves with the same drums and bass effects that drive the artwork.
+    Under the speaker: one row of visual controls (the VISUALS key for effects on/off, intensity, and
+    fullscreen), and, only when the original is unavailable, why, with Locate Original. The song's
+    details and the renderer's detail line live in the song card (SongCard), not on the panel.
 
-    The artwork is a rendering::VisualHost driven by a VisualController. Each tick (30 Hz) the panel
-    takes the newest analysis from the current MixProcessor (through the MixService) while the song
-    plays, and a silent one otherwise, so the picture settles when the music stops. Selecting the
-    Original makes it static. The host is started once the panel is on screen (the GPU tier needs a
-    visible window). Intensity and effects on/off are session settings, not mix state: nothing here
-    is persisted and the mix reset does not touch them.
+    The artwork is a rendering::VisualHost driven by a VisualController, framed as a circle. Each tick
+    (30 Hz) the panel takes the newest analysis from the current MixProcessor (through the MixService)
+    while the song plays, and a silent one otherwise, so the picture settles when the music stops.
+    Selecting the Original makes it static. The host is started once the panel is on screen (the GPU
+    tier needs a visible window). Intensity and effects on/off are session settings, not mix state:
+    nothing here is persisted and the mix reset does not touch them.
 
-    Fullscreen moves the same host into a FullscreenVisualsWindow and back.
+    Fullscreen moves the same host into a FullscreenVisualsWindow (square framing) and back.
 */
 class SongPanel final : public juce::Component, private juce::Timer
 {
@@ -44,11 +46,10 @@ public:
     /** Called when the user asks to locate the original (the button is shown only when it is missing). */
     std::function<void()> onLocateOriginal;
 
-    /** The transport bar plays and shows this controller; null leaves it idle. */
+    /** The player to read (Stem Mix or Original, playing or not) and to drive from fullscreen; may be null. */
     void setController (PlaybackController* newController)
     {
         playback = newController;
-        transport.setController (newController);
         viewSource = newController != nullptr
                        ? std::function<PlaybackView()> ([newController] { return newController->view(); })
                        : std::function<PlaybackView()>();
@@ -65,7 +66,6 @@ public:
     /** Where the visuals read the analysis from (the newest processor); null means silence. */
     void setMixService (MixService* mix) noexcept { mixService = mix; }
 
-    TransportBar& getTransport() noexcept { return transport; }
     rendering::VisualHost& getVisualHost() noexcept { return visualHost; }
     rendering::VisualController& getVisualController() noexcept { return visuals; }
 
@@ -94,9 +94,9 @@ public:
 
     void enterFullscreen();
     void exitFullscreen();
-    juce::ToggleButton& effectsControl() noexcept { return effectsToggle; }
+    ToggleKey& effectsControl() noexcept { return effectsToggle; }
     juce::Slider& intensityControl() noexcept { return intensitySlider; }
-    juce::TextButton& fullscreenControl() noexcept { return fullscreenButton; }
+    juce::Button& fullscreenControl() noexcept { return fullscreenButton; }
     bool isFullscreen() const noexcept { return fullscreen != nullptr; }
     FullscreenVisualsWindow* getFullscreenWindow() noexcept { return fullscreen.get(); }
 
@@ -104,10 +104,22 @@ public:
         is no usable artwork). The player's accents and the fullscreen bars follow it. */
     const rendering::ThemePalette& getTheme() const noexcept { return theme; }
 
+    /** Part of this panel that something lies over (a floating mix panel), in this panel's
+        coordinates; empty when nothing does. A GL surface cannot be drawn over, so while this covers
+        the dust cap the surface moves aside and the plain artwork shows (as when scrolled out of view). */
+    void setCoveredArea (juce::Rectangle<int> area);
+
+    /** The cabinet, in this panel's coordinates (the window draws the floor line from it). */
+    juce::Rectangle<int> getCabinetBounds() const noexcept { return cabinet; }
+
+    /** How far the cone is pushed out now, 0..1 (from the drums pulse and the bass depth). */
+    float getConeExcursion() const noexcept { return excursion; }
+
     void paint (juce::Graphics&) override;
     void resized() override;
     void lookAndFeelChanged() override;
 
+    /** The size of the generated cover used when a song has no artwork (rendered at twice this). */
     static constexpr int artworkSize = 160;
 
 private:
@@ -118,6 +130,9 @@ private:
     void syncVisualControls();
     void updateDetail();
     bool isHostFullyInView() const;
+    void pushArtwork();
+    void paintSpeaker (juce::Graphics& g);
+    juce::Rectangle<int> wooferBounds() const;
 
     std::optional<OpenSong> song;
     juce::Image artwork;
@@ -125,15 +140,17 @@ private:
     MixService* mixService = nullptr;
 
     juce::TextButton locateButton { "Locate Original..." };
-    TransportBar transport;
+
+    juce::Rectangle<int> cabinet, warningArea, coveredArea;
+    juce::Rectangle<float> baffle, woofer, tweeter, cap;
+    float excursion = 0.0f;
 
     rendering::VisualHost visualHost;
     rendering::VisualController visuals { visualHost };
-    juce::ToggleButton effectsToggle { "Effects" };
+    ToggleKey effectsToggle { "VISUALS", ToggleKey::Icon::eye, ToggleKey::Look::mark };
     juce::Slider intensitySlider;
     juce::Label intensityLabel;
-    juce::TextButton fullscreenButton { "Fullscreen" };
-    juce::Label detailLabel;
+    GlyphButton fullscreenButton { "Fullscreen", GlyphButton::Glyph::fullscreen, false };
     juce::String detailText;
     int ticksSinceDetail = 1000;
     std::unique_ptr<FullscreenVisualsWindow> fullscreen;

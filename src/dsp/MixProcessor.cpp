@@ -72,7 +72,7 @@ void MixProcessor::applyParameters() noexcept
     reverb.setReturn (snapshot.get (GlobalControl::reverbReturn));
     delay.setTempo (static_cast<double> (snapshot.get (GlobalControl::tempoBpm)),
                     toDelayDivision (snapshot.get (GlobalControl::delayDivision)));
-    delay.setFeedback (snapshot.get (GlobalControl::delayFeedback));
+    delay.setFeedback (snapshot.get (GlobalControl::delayFeedback) * maxFeedback); // amount 0..1 to loop gain
     delay.setReturn (snapshot.get (GlobalControl::delayReturn));
     master.setGainDb (snapshot.get (GlobalControl::masterGain));
 }

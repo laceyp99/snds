@@ -1,4 +1,5 @@
 #include "ui/CacheDialog.h"
+#include "ui/Theme.h"
 
 #include "ui/SongPanel.h"
 
@@ -6,8 +7,8 @@ namespace snds
 {
 namespace
 {
-const juce::Colour warningColour (0xffd29922);
-const juce::Colour errorColour (0xfff85149);
+const juce::Colour warningColour = theme::warning;
+const juce::Colour errorColour = theme::error;
 
 juce::String titleOf (const CacheEntry& entry)
 {
@@ -46,7 +47,7 @@ public:
             return;
 
         if (selected)
-            g.fillAll (juce::Colours::white.withAlpha (0.12f));
+            g.fillAll (theme::accent.withAlpha (0.18f));
 
         const auto& entry = view.overview.entries[static_cast<size_t> (row)];
         const auto text = view.findColour (juce::Label::textColourId);

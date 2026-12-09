@@ -1,20 +1,27 @@
 #include "ui/MasterSection.h"
 
+#include "ui/Theme.h"
+
 namespace snds
 {
 namespace
 {
-constexpr int pad = 10;
-const juce::Colour limiterColour (0xffe5534b);
+constexpr int labelHeight = 16;
+constexpr int meterWidth = 6;
 } // namespace
 
 MasterSection::MasterSection (dsp::ParameterStore& parameterStore)
-    : gain (parameterStore, dsp::parameterIndex (dsp::GlobalControl::masterGain), juce::Slider::LinearVertical)
+    : gain (parameterStore,
+            dsp::parameterIndex (dsp::GlobalControl::masterGain),
+            juce::Slider::RotaryHorizontalVerticalDrag)
 {
     setName ("Master");
-    title.setText ("Master", juce::dontSendNotification);
-    title.setFont (juce::FontOptions (16.0f, juce::Font::bold));
+    title.setText ("MASTER", juce::dontSendNotification);
+    title.setFont (juce::FontOptions (10.5f, juce::Font::bold).withKerningFactor (0.16f));
+    title.setJustificationType (juce::Justification::centred);
     addAndMakeVisible (title);
+
+    theme::styleKnob (gain);
 
     gain.setTitle ("Master gain");
     addAndMakeVisible (gain);
@@ -44,9 +51,14 @@ void MasterSection::update (const dsp::MeterSnapshot& snapshot, double nowMs)
 
     if (active != lit || advise != adviceShown || text != lampText)
     {
+        const auto adviceChanged = advise != adviceShown;
         lit = active;
         adviceShown = advise;
         lampText = text;
+
+        if (adviceChanged)
+            resized(); // the advice takes room from the knob only while it shows
+
         repaint();
     }
 }
@@ -61,47 +73,49 @@ void MasterSection::clearLevels()
         adviceShown = false;
         litSince = -1.0;
         lampText = "Limiter idle";
+        resized();
         repaint();
     }
 }
 
 void MasterSection::paint (juce::Graphics& g)
 {
-    g.setColour (findColour (juce::ResizableWindow::backgroundColourId).brighter (0.1f));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
-    g.setColour (juce::Colours::white.withAlpha (0.5f));
-    g.fillRoundedRectangle (juce::Rectangle<float> (0.0f, 0.0f, static_cast<float> (getWidth()), 3.0f), 1.5f);
-
     const auto lamp = lampArea.toFloat();
-    g.setColour (lit ? limiterColour : juce::Colours::black.withAlpha (0.4f));
-    g.fillRoundedRectangle (lamp, 4.0f);
-    g.setColour (lit ? juce::Colours::white : findColour (juce::Label::textColourId).withAlpha (0.7f));
-    g.setFont (juce::FontOptions (13.0f, lit ? juce::Font::bold : juce::Font::plain));
+    g.setColour (lit ? theme::mute : theme::control);
+    g.fillRoundedRectangle (lamp, 5.0f);
+
+    if (! lit)
+    {
+        g.setColour (theme::controlBorder);
+        g.drawRoundedRectangle (lamp.reduced (0.5f), 5.0f, 1.0f);
+    }
+
+    g.setColour (lit ? juce::Colours::white : theme::inkMuted);
+    g.setFont (juce::FontOptions (11.5f, lit ? juce::Font::bold : juce::Font::plain));
     g.drawText (lampText, lampArea, juce::Justification::centred);
 
     if (adviceShown)
     {
-        g.setColour (juce::Colour (0xffd29922));
-        g.setFont (juce::FontOptions (12.0f));
-        g.drawFittedText (
-            "Too hot. Lower the master gain, stem gains or effect sends.", adviceArea, juce::Justification::topLeft, 4);
+        g.setColour (theme::error);
+        g.setFont (juce::FontOptions (11.0f));
+        g.drawFittedText ("Too hot. Lower the master gain, stem gains or effect sends.",
+                          adviceArea,
+                          juce::Justification::centredTop,
+                          3);
     }
 }
 
 void MasterSection::resized()
 {
-    auto area = getLocalBounds().reduced (pad);
-    title.setBounds (area.removeFromTop (22));
-    area.removeFromTop (4);
+    auto area = getLocalBounds();
+    lampArea = area.removeFromTop (24).reduced (4, 0);
+    area.removeFromTop (8);
+    adviceArea = adviceShown ? area.removeFromTop (30) : juce::Rectangle<int>();
+    title.setBounds (area.removeFromBottom (labelHeight));
 
-    auto faderArea = area.removeFromTop (136);
-    gain.setBounds (faderArea.removeFromLeft (faderArea.getWidth() - 26));
-    faderArea.removeFromLeft (6);
-    meterBar.setBounds (faderArea.withTrimmedBottom (22));
-
-    area.removeFromTop (6);
-    lampArea = area.removeFromTop (26);
-    area.removeFromTop (4);
-    adviceArea = area;
+    auto knob = area;
+    meterBar.setBounds (
+        knob.removeFromRight (meterWidth + 8).withTrimmedRight (8).withTrimmedTop (10).withTrimmedBottom (28));
+    gain.setBounds (knob);
 }
 } // namespace snds

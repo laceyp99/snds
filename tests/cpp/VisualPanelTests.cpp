@@ -3,7 +3,9 @@
 #include "app/MixService.h"
 #include "rendering/VisualStatus.h"
 #include "ui/FullscreenVisuals.h"
+#include "ui/SongCard.h"
 #include "ui/SongPanel.h"
+#include "ui/Theme.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -195,12 +197,58 @@ public:
         testDrivenByTheMix();
         testOriginalAndControls();
         testOcclusion();
+        testSongCard();
         testFullscreenContent();
         testFullscreenEveryTier();
         testOptInFullscreenWindow();
     }
 
 private:
+    void testSongCard()
+    {
+        beginTest ("The song card lists the details the player no longer shows, and offers the one action that fits");
+
+        auto song = makeSong();
+        song.entry.song->source.durationSeconds = 155.0;
+        song.entry.song->source.sampleRate = 44100;
+        song.entry.song->source.channels = 2;
+        song.entry.song->source.container = "wav";
+        song.entry.song->worker.device = "cuda";
+        song.originalAvailable = true;
+        song.originalFile =
+            juce::File::getSpecialLocation (juce::File::tempDirectory).getChildFile ("no-such-song.wav");
+
+        const auto valueOf = [] (const SongCard& card, const juce::String& rowName)
+        {
+            for (const auto& row : card.getRows())
+                if (row.name == rowName)
+                    return row.value;
+
+            return juce::String();
+        };
+
+        {
+            SongCard card (song, "Visuals: GPU, OpenGL 3.2, 60 fps");
+            expect (valueOf (card, "LENGTH").startsWith ("2:35")
+                    && valueOf (card, "LENGTH").contains ("44.1 kHz stereo"));
+            expect (valueOf (card, "STEMS").contains ("GPU"));
+            expectEquals (valueOf (card, "VISUALS"), juce::String ("GPU, OpenGL 3.2, 60 fps"));
+            expectEquals (valueOf (card, "ORIGINAL"), song.originalFile.getFullPathName());
+            expectEquals (card.actionButton().getButtonText(), juce::String ("Show in folder"));
+            expect (! card.actionButton().isEnabled(), "nothing to show when the file is not there");
+        }
+
+        song.originalAvailable = false;
+        song.originalNote = "It was moved or renamed.";
+        SongCard missing (song, {});
+        expect (valueOf (missing, "ORIGINAL").contains ("It was moved"));
+        expectEquals (missing.actionButton().getButtonText(), juce::String ("Locate Original..."));
+        int locates = 0;
+        missing.onLocateOriginal = [&] { ++locates; };
+        missing.actionButton().onClick();
+        expectEquals (locates, 1);
+    }
+
     void testStatusText()
     {
         beginTest ("The detail line says which renderer runs and, when it is not the GPU, why");
@@ -461,7 +509,8 @@ private:
 
     void testOcclusion()
     {
-        beginTest ("A visuals host that is scrolled out of view or half covered is moved aside, not detached");
+        beginTest ("A visuals host that is scrolled out of view, half covered, or under a mix panel is moved aside, "
+                   "not detached");
 
         auto seen = std::make_shared<Seen>();
         juce::Component viewportLike;
@@ -473,9 +522,11 @@ private:
         panel.setTopLeftPosition (0, 0);
         panel.setSong (makeSong());
         panel.tickVisuals();
-        expect (! panel.getVisualHost().isOccluded()); // the 160 px of visuals fit in a 200 px viewport
+        expect (panel.getVisualHost().getBottom() <= 200); // the dust cap fits in the 200 px viewport
+        expect (! panel.getVisualHost().isOccluded());
 
-        panel.setTopLeftPosition (0, -60); // scrolled so the top of the artwork is cut off
+        panel.setTopLeftPosition (
+            0, -(panel.getVisualHost().getY() + 10)); // scrolled so the top of the artwork is cut off
         panel.tickVisuals();
         expect (panel.getVisualHost().isOccluded());
         expectEquals (seen->detaches, 0);
@@ -484,6 +535,25 @@ private:
         panel.tickVisuals();
         expect (! panel.getVisualHost().isOccluded());
         expectEquals (seen->attaches, 1);
+
+        // A floating mix panel over the dust cap counts too (nothing can be drawn over a GL surface).
+        const auto cap = panel.getVisualHost().getBounds();
+        panel.setCoveredArea (juce::Rectangle<int> (0, cap.getCentreY(), panel.getWidth(), panel.getHeight()));
+        expect (panel.getVisualHost().isOccluded(), "covered at once, before the next tick");
+        panel.tickVisuals();
+        expect (panel.getVisualHost().isOccluded());
+
+        // The stand-in the host paints while covered keeps the dust cap round: surround in the corners.
+        const auto standIn = panel.getVisualHost().createComponentSnapshot (panel.getVisualHost().getLocalBounds());
+        const auto middle = standIn.getPixelAt (standIn.getWidth() / 2, standIn.getHeight() / 2);
+        expect (standIn.getPixelAt (1, 1) == theme::coneCentre, "a corner shows the cone, not square artwork");
+        expect (middle != theme::coneCentre && middle != juce::Colours::black, "the middle shows the artwork");
+        panel.setCoveredArea (juce::Rectangle<int> (0, cap.getBottom() + 4, panel.getWidth(), 40));
+        expect (! panel.getVisualHost().isOccluded(), "a panel below the cap leaves it alone");
+        panel.setCoveredArea ({});
+        panel.tickVisuals();
+        expect (! panel.getVisualHost().isOccluded());
+        expectEquals (seen->detaches, 0);
     }
 
     //==========================================================================

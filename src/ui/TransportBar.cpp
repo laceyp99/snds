@@ -2,41 +2,41 @@
 
 #include "ui/ErrorBanner.h"
 #include "ui/SongPanel.h"
+#include "ui/Theme.h"
 
 namespace snds
 {
 namespace
 {
-constexpr int rowGap = 6;
-const juce::Colour warningColour (0xffd29922);
+constexpr int abWidth = 92;
 } // namespace
 
 TransportBar::TransportBar()
 {
-    stemMixButton.setClickingTogglesState (true);
-    originalButton.setClickingTogglesState (true);
-    stemMixButton.setRadioGroupId (4711);
-    originalButton.setRadioGroupId (4711);
-    stemMixButton.setConnectedEdges (juce::Button::ConnectedOnRight);
-    originalButton.setConnectedEdges (juce::Button::ConnectedOnLeft);
+    loopButton.setClickingTogglesState (true);
+    loopButton.setTooltip ("Loop: repeat the song");
+    abSwitch.setTitle ("A/B: Stem Mix or Original");
 
     position.setSliderStyle (juce::Slider::LinearHorizontal);
     position.setTextBoxStyle (juce::Slider::NoTextBox, true, 0, 0);
     position.setRange (0.0, 1.0, 0.0);
+    position.setColour (juce::Slider::trackColourId, theme::ink);
+    position.setTitle ("Position");
 
-    timeLabel.setJustificationType (juce::Justification::centredRight);
-    originalNote.setJustificationType (juce::Justification::centredLeft);
-    originalNote.setFont (juce::FontOptions (13.0f));
+    timeLabel.setJustificationType (juce::Justification::centredLeft);
+    timeLabel.setFont (juce::FontOptions ("Consolas", 13.0f, juce::Font::plain));
+    timeLabel.setColour (juce::Label::textColourId, theme::inkMuted);
+    originalNote.setJustificationType (juce::Justification::centredRight);
+    originalNote.setFont (juce::FontOptions (12.0f));
     stateLabel.setJustificationType (juce::Justification::centredLeft);
-    stateLabel.setFont (juce::FontOptions (13.0f));
+    stateLabel.setFont (juce::FontOptions (12.0f));
 
     for (auto* component : std::initializer_list<juce::Component*> { &playButton,
                                                                      &stopButton,
                                                                      &position,
                                                                      &timeLabel,
-                                                                     &loopToggle,
-                                                                     &stemMixButton,
-                                                                     &originalButton,
+                                                                     &loopButton,
+                                                                     &abSwitch,
                                                                      &originalNote,
                                                                      &stateLabel,
                                                                      &fix,
@@ -67,20 +67,17 @@ TransportBar::TransportBar()
         if (controller != nullptr)
             controller->stop();
     };
-    loopToggle.onClick = [this]
+    loopButton.onClick = [this]
     {
         if (controller != nullptr && ! updatingFromView)
-            controller->setLooping (loopToggle.getToggleState());
+            controller->setLooping (loopButton.getToggleState());
     };
-    stemMixButton.onClick = [this]
+    abSwitch.onChoose = [this] (bool original)
     {
         if (controller != nullptr && ! updatingFromView)
-            controller->setOriginalSelected (false);
-    };
-    originalButton.onClick = [this]
-    {
-        if (controller != nullptr && ! updatingFromView)
-            controller->setOriginalSelected (true);
+            controller->setOriginalSelected (original);
+
+        refresh(); // the switch shows what the player chose, not just what was pressed
     };
 
     position.onDragStart = [this] { dragging = true; };
@@ -195,11 +192,12 @@ void TransportBar::refresh()
 
     const auto playing = view.state == PlaybackState::playing;
     playButton.setButtonText (playing ? "Pause" : "Play");
+    playButton.setGlyph (playing ? GlyphButton::Glyph::pause : GlyphButton::Glyph::play);
     playButton.setEnabled (view.canPlay());
     stopButton.setEnabled (view.canSeek());
     position.setEnabled (view.canSeek());
-    loopToggle.setEnabled (view.canSeek());
-    loopToggle.setToggleState (view.looping, juce::dontSendNotification);
+    loopButton.setEnabled (view.canSeek());
+    loopButton.setToggleState (view.looping, juce::dontSendNotification);
 
     if (! dragging)
         position.setValue (view.fraction, juce::dontSendNotification);
@@ -210,17 +208,15 @@ void TransportBar::refresh()
                        juce::dontSendNotification);
 
     const bool abEnabled = view.original.isAvailable() && view.canSeek();
-    stemMixButton.setEnabled (abEnabled);
-    originalButton.setEnabled (abEnabled);
-    stemMixButton.setToggleState (! view.originalSelected, juce::dontSendNotification);
-    originalButton.setToggleState (view.originalSelected, juce::dontSendNotification);
+    abSwitch.setEnabled (abEnabled);
+    abSwitch.setOriginal (view.originalSelected);
 
     const auto note = describeOriginal (view.original);
 
     if (originalNote.getText() != note)
         originalNote.setText (note, juce::dontSendNotification);
 
-    originalNote.setColour (juce::Label::textColourId, warningColour);
+    originalNote.setColour (juce::Label::textColourId, theme::warning);
 
     // A problem (song cannot be played, device lost) is shown from the shared report, with its first
     // action as a button and the rest behind Details; otherwise the plain state.
@@ -232,6 +228,14 @@ void TransportBar::refresh()
     fix.setVisible (report.has_value() && ! report->actions.empty());
     moreInfo.setVisible (report.has_value() && report->hasDetails());
 
+    // The plain states (Ready, Playing, Paused) need no words: the play button and the greyed-out
+    // controls say it. The line under the slider shows only what needs attention: a problem, a
+    // fallback output device, dropouts, buffering.
+    const bool playingNote = view.state == PlaybackState::playing && (view.buffering || view.underruns > 0);
+    stateLabel.setVisible (report.has_value() || playingNote
+                           || view.device.state == audio::DeviceStatus::State::fallback);
+    timeLabel.setAlpha (view.hasSong() ? 1.0f : 0.45f);
+
     if (report && ! report->actions.empty() && fix.getButtonText() != report->actions.front().label)
         fix.setButtonText (report->actions.front().label);
 
@@ -240,43 +244,47 @@ void TransportBar::refresh()
     if (text != stateLabel.getText())
         stateLabel.setText (text, juce::dontSendNotification);
 
-    stateLabel.setColour (juce::Label::textColourId,
-                          problem ? warningColour : findColour (juce::Label::textColourId).withAlpha (0.8f));
+    stateLabel.setColour (juce::Label::textColourId, problem ? theme::warning : theme::inkMuted);
 }
 
 void TransportBar::resized()
 {
     auto area = getLocalBounds();
 
-    auto top = area.removeFromTop (30);
-    playButton.setBounds (top.removeFromLeft (80));
-    top.removeFromLeft (rowGap);
-    stopButton.setBounds (top.removeFromLeft (70));
-    top.removeFromLeft (rowGap);
-    timeLabel.setBounds (top.removeFromRight (110));
-    position.setBounds (top);
+    abSwitch.setBounds (area.removeFromRight (abWidth).withSizeKeepingCentre (abWidth, 36));
+    area.removeFromRight (16);
 
-    area.removeFromTop (rowGap);
-    auto middle = area.removeFromTop (28);
-    loopToggle.setBounds (middle.removeFromLeft (70));
-    middle.removeFromLeft (rowGap * 2);
-    stemMixButton.setBounds (middle.removeFromLeft (90));
-    originalButton.setBounds (middle.removeFromLeft (90));
-    middle.removeFromLeft (rowGap * 2);
-    originalNote.setBounds (middle);
+    playButton.setBounds (area.removeFromLeft (44).withSizeKeepingCentre (44, 44));
+    area.removeFromLeft (8);
+    stopButton.setBounds (area.removeFromLeft (34).withSizeKeepingCentre (34, 34));
+    area.removeFromLeft (6);
+    loopButton.setBounds (area.removeFromLeft (34).withSizeKeepingCentre (34, 34));
+    area.removeFromLeft (14);
 
-    area.removeFromTop (rowGap - 2);
-    auto stateRow = area.removeFromTop (22);
+    // The time and the slider sit on the buttons' centre line; any status goes just below them.
+    const auto centreY = area.getCentreY();
+    auto row = area.withHeight (24).withCentre ({ area.getCentreX(), centreY });
+    timeLabel.setBounds (row.removeFromLeft (100));
+    position.setBounds (row);
+
+    // Under the time and the slider; the buttons are only as wide as their words, so the message keeps the room.
+    auto stateRow = area.withTop (centreY + 12).withHeight (20);
+    const auto fitted = [] (juce::TextButton& button)
+    { return juce::jlimit (60, 170, button.getBestWidthForHeight (20)); };
 
     if (moreInfo.isVisible())
-        moreInfo.setBounds (stateRow.removeFromRight (92).reduced (0, 1));
+        moreInfo.setBounds (stateRow.removeFromRight (fitted (moreInfo)).reduced (0, 1));
 
     if (fix.isVisible())
     {
         stateRow.removeFromRight (6);
-        fix.setBounds (stateRow.removeFromRight (150).reduced (0, 1));
+        fix.setBounds (stateRow.removeFromRight (fitted (fix)).reduced (0, 1));
     }
 
+    stateRow.removeFromRight (8);
+
+    const auto noteWidth = originalNote.getText().isEmpty() ? 0 : stateRow.getWidth() / 2;
+    originalNote.setBounds (stateRow.removeFromRight (noteWidth));
     stateLabel.setBounds (stateRow);
 }
 } // namespace snds

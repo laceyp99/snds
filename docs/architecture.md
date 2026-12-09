@@ -230,8 +230,8 @@ bit while the limiter is idle (tested at 44.1/48/96/192 kHz).
 | `.reverbSend`, `.delaySend` | 0 to 1 | 0 | 20 ms |
 | `fx.reverb.return`, `fx.delay.return` | 0 to 1 | 1 | 20 ms |
 | `fx.delay.division` | 1/4, 1/8, dotted 1/8, 1/8T, 1/16 (0 to 4) | 1/8 | crossfade 50 ms |
-| `fx.delay.feedback` | 0 to **0.6** | 0.35 | 30 ms |
-| `master.gain` | -60 (= -inf) to +6 dB | 0 dB | 20 ms |
+| `fx.delay.feedback` | 0 to 1, an amount: the loop gain is amount x **0.6** (`maxFeedback`) | 0.6 (gain 0.36) | 30 ms |
+| `master.gain` | -60 (= -inf) to +6 dB | **-3 dB** (`masterDefaultDb`: headroom for the summed stems) | 20 ms |
 | `tempo.bpm` | 20 to 400 (`halveTempo`/`doubleTempo` helpers) | 120 | crossfade 50 ms |
 
 Mix state is **ephemeral**: nothing here is persisted. The app resets the `ParameterStore`
@@ -343,8 +343,22 @@ whole test executable (it declares the counter `extern`), so it must not define 
   once and is stored as `bpm.userOverride` by `writeBpmOverride` (`app/SongPackageEdit`): only that
   value's text in `song.json` is replaced, the result is parsed and validated, then swapped in
   atomically. A song with no detected tempo shows "Not detected: using 120 BPM".
-- The main window scrolls (a `juce::Viewport` over one page) so the mix, import list, and player
-  never clip on small or scaled screens.
+- The main window does not scroll. `MainComponent` switches between the songs view (readiness and
+  import) and the player, and `MixPanel` lays itself out around the speaker: a plate per pair of
+  stems at the sides and the free middle (`getCentreArea()`) for `SongPanel`. Clicks in the middle
+  pass through the mix panel. Two floating panels (`MixDrawer`) open over the bottom, one at a time:
+  the shared effects (tempo, effects, master, Reset mix; the FX key) and a stem's pan, cuts and sends
+  (`StemFxSection`, which rebinds its five knobs when it shows another stem; the card's More). They
+  lie over the plates, so nothing is laid out again when they open. A GL surface cannot be drawn
+  over, so `MainComponent` hands the covered area to `SongPanel::setCoveredArea`, and a covered dust
+  cap is occluded (the surface moves aside, the plain artwork shows) until the panel closes. The
+  window's minimum size (980 x 660) keeps every control on screen.
+- The look is one `SndsLookAndFeel` (`ui/Theme.*`) installed by the application, with the colours as
+  named constants (`theme::`). Text colours on the plates meet 4.5:1. The stem fader is a
+  `LightColumnSlider` (a `ParameterSlider` that draws its own column and level); FX and VISUALS
+  are `ToggleKey`s, A/B is an `ABSwitch` and Loop a toggling `GlyphButton` (`ui/Keys.*`), with no
+  second line of state text. On is filled with ink, except VISUALS (`Look::mark`): white either way,
+  a bold eye when on, a grey struck-through eye when off.
 
 **Exact values, keyboard and reset (mix UI).** Every control has a number you can type: double-click
 it (or press Return on the focused slider); it opens with the precise value (`-3.25 dB`) and takes
@@ -446,6 +460,15 @@ button), the visuals, and a bottom bar (play/pause, position, time, effects, int
 sit above and below the visuals, never over them, so the layout is identical on every tier. The mix
 controls are not shown. Escape exits, Space plays or pauses, Left and Right seek 5 s, Home returns to
 the start; leaving is deferred so the screen is never destroyed from inside its own handler.
+
+**The speaker** (`ui/SongPanel.*`). In the player the host is the woofer's dust cap. The artwork is
+framed as a circle (`ArtworkInput::circular`, with `surround` set to the cone's centre colour), which
+every tier honours: the shader blends to the surround outside the inscribed circle, and the CPU and
+static tiers clip to it. A circle is drawn inside the GL surface rather than by covering its corners,
+because nothing can be drawn over a GL surface. Fullscreen sends the artwork again with square
+framing, and the exit restores the circle. The cone around the cap is painted by the panel and pushed
+out by the eased drums pulse and bass depth read from the host (`currentEffects()`), so it is still
+whenever the picture is (Original, effects off, silence).
 
 **Artwork palette** (`rendering/ArtworkPalette.*`, pure). The player's accents follow the confirmed
 artwork (or the generated artwork when the song has none). `makeThemePalette(image, panel, text)`

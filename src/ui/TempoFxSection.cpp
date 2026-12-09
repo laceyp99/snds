@@ -1,14 +1,14 @@
 #include "ui/TempoFxSection.h"
 
+#include "ui/Theme.h"
+
+#include <array>
 #include <cmath>
 
 namespace snds
 {
 namespace
 {
-constexpr int pad = 10;
-const juce::Colour warning (0xffd29922);
-
 int tempoIndex()
 {
     return dsp::parameterIndex (dsp::GlobalControl::tempoBpm);
@@ -20,66 +20,89 @@ juce::String bpmText (double bpm)
 }
 } // namespace
 
-bool ResettableComboBox::keyPressed (const juce::KeyPress& key)
+namespace
 {
-    if (isEnabled() && (key.isKeyCode (juce::KeyPress::deleteKey) || key.isKeyCode (juce::KeyPress::backspaceKey)))
-    {
-        if (onReset)
-            onReset();
+constexpr float selectorStart = juce::MathConstants<float>::pi * 4.0f / 3.0f;
+constexpr float selectorEnd = juce::MathConstants<float>::pi * 8.0f / 3.0f;
+constexpr int labelHeight = 16;
+constexpr int tempoWidth = 224;
 
-        return true;
-    }
-
-    return juce::ComboBox::keyPressed (key);
+void styleCaption (juce::Label& label, const juce::String& text)
+{
+    label.setText (text, juce::dontSendNotification);
+    label.setFont (juce::FontOptions (10.5f, juce::Font::bold).withKerningFactor (0.16f));
+    label.setJustificationType (juce::Justification::centred);
 }
+} // namespace
 
-void ResettableComboBox::mouseDown (const juce::MouseEvent& event)
+juce::String TempoFxSection::shortDivisionName (int value)
 {
-    if (event.mods.isPopupMenu() && isEnabled())
+    switch (static_cast<dsp::DelayDivision> (value))
     {
-        juce::PopupMenu menu;
-        menu.addItem (1, resetText);
-        menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (this),
-                            [safe = juce::Component::SafePointer<ResettableComboBox> (this)] (int chosen)
-                            {
-                                if (safe != nullptr && chosen == 1 && safe->onReset)
-                                    safe->onReset();
-                            });
-        return;
+        case dsp::DelayDivision::quarter:
+            return "1/4";
+        case dsp::DelayDivision::eighth:
+            return "1/8";
+        case dsp::DelayDivision::dottedEighth:
+            return "1/8D";
+        case dsp::DelayDivision::eighthTriplet:
+            return "1/8T";
+        case dsp::DelayDivision::sixteenth:
+            return "1/16";
     }
 
-    juce::ComboBox::mouseDown (event);
+    return {};
 }
 
 TempoFxSection::TempoFxSection (dsp::ParameterStore& parameterStore)
     : store (parameterStore),
-      reverbReturn (
-          parameterStore, dsp::parameterIndex (dsp::GlobalControl::reverbReturn), juce::Slider::LinearHorizontal),
-      delayFeedback (
-          parameterStore, dsp::parameterIndex (dsp::GlobalControl::delayFeedback), juce::Slider::LinearHorizontal),
-      delayReturn (
-          parameterStore, dsp::parameterIndex (dsp::GlobalControl::delayReturn), juce::Slider::LinearHorizontal)
+      reverbReturn (parameterStore,
+                    dsp::parameterIndex (dsp::GlobalControl::reverbReturn),
+                    juce::Slider::RotaryHorizontalVerticalDrag),
+      division (parameterStore,
+                dsp::parameterIndex (dsp::GlobalControl::delayDivision),
+                juce::Slider::RotaryHorizontalVerticalDrag),
+      delayFeedback (parameterStore,
+                     dsp::parameterIndex (dsp::GlobalControl::delayFeedback),
+                     juce::Slider::RotaryHorizontalVerticalDrag),
+      delayReturn (parameterStore,
+                   dsp::parameterIndex (dsp::GlobalControl::delayReturn),
+                   juce::Slider::RotaryHorizontalVerticalDrag)
 {
     setName ("Tempo and effects");
 
     halve.setButtonText (juce::String::fromUTF8 ("\xc3\x97\xc2\xbd"));
     doubleUp.setButtonText (juce::String::fromUTF8 ("\xc3\x97") + "2");
 
-    tempoLabel.setText ("Tempo (BPM)", juce::dontSendNotification);
-    tempoLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    reverbLabel.setText ("Reverb", juce::dontSendNotification);
-    reverbLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    delayLabel.setText ("Delay", juce::dontSendNotification);
-    delayLabel.setFont (juce::FontOptions (14.0f, juce::Font::bold));
-    divisionLabel.setText ("Division", juce::dontSendNotification);
-    feedbackLabel.setText ("Feedback", juce::dontSendNotification);
-    delayReturnLabel.setText ("Return", juce::dontSendNotification);
-    tempoNote.setFont (juce::FontOptions (12.5f));
+    styleCaption (tempoLabel, "TEMPO");
+    styleCaption (reverbLabel, "REVERB RETURN");
+    styleCaption (divisionLabel, "DIVISION");
+    styleCaption (feedbackLabel, "FEEDBACK");
+    styleCaption (delayReturnLabel, "DELAY RETURN");
+    tempoNote.setFont (juce::FontOptions (11.5f));
+    tempoNote.setJustificationType (juce::Justification::centredTop);
     tempoNote.setMinimumHorizontalScale (1.0f);
+
+    theme::styleKnob (reverbReturn);
+    theme::styleKnob (delayFeedback);
+    theme::styleKnob (delayReturn);
+    theme::styleKnob (division);
+    division.setRotaryParameters (selectorStart, selectorEnd, true);
+    division.setRange (0.0, 1.0, 1.0 / static_cast<double> (dsp::numDelayDivisions - 1));
+    division.setTooltip ("Delay time as a note length at the song's tempo (drag, or use the arrow keys)");
 
     bpmEntry.setMultiLine (false);
     bpmEntry.setInputRestrictions (7, "0123456789.");
-    bpmEntry.setJustification (juce::Justification::centred);
+    bpmEntry.setJustification (juce::Justification::centredRight);
+    bpmEntry.setFont (juce::Font (juce::FontOptions ("Consolas", 22.0f, juce::Font::plain)));
+    bpmEntry.setIndents (4, 4);
+    bpmEntry.setColour (juce::TextEditor::backgroundColourId, juce::Colours::transparentBlack);
+    bpmEntry.setColour (juce::TextEditor::outlineColourId, juce::Colours::transparentBlack);
+    bpmEntry.setColour (juce::TextEditor::focusedOutlineColourId, theme::lcdText);
+    bpmEntry.setColour (juce::TextEditor::textColourId, theme::lcdText);
+    bpmEntry.setColour (juce::TextEditor::highlightColourId, theme::lcdText.withAlpha (0.3f));
+    bpmEntry.setColour (juce::TextEditor::highlightedTextColourId, theme::lcdText);
+    bpmEntry.setColour (juce::CaretComponent::caretColourId, theme::lcdText);
     bpmEntry.setTitle ("Tempo in beats per minute");
     bpmEntry.setTooltip ("Type a tempo from 20 to 400 and press Enter");
     bpmEntry.onReturnKey = [this] { commitTempoText(); };
@@ -95,29 +118,6 @@ TempoFxSection::TempoFxSection (dsp::ParameterStore& parameterStore)
     {
         if (onTempoCleared)
             onTempoCleared();
-    };
-
-    for (int i = 0; i < dsp::numDelayDivisions; ++i)
-        division.addItem (
-            dsp::formatDisplay (dsp::parameterIndex (dsp::GlobalControl::delayDivision), static_cast<float> (i)),
-            i + 1);
-
-    division.setTitle ("Delay division");
-    division.setHasFocusOutline (true);
-    division.resetText = "Reset division to "
-                       + dsp::formatDisplay (
-                             dsp::parameterIndex (dsp::GlobalControl::delayDivision),
-                             dsp::parameterSpec (dsp::parameterIndex (dsp::GlobalControl::delayDivision)).defaultValue);
-    division.onReset = [this]
-    {
-        store.set (dsp::GlobalControl::delayDivision,
-                   dsp::parameterSpec (dsp::parameterIndex (dsp::GlobalControl::delayDivision)).defaultValue);
-        syncFromStore();
-    };
-    division.onChange = [this]
-    {
-        if (! syncing)
-            store.set (dsp::GlobalControl::delayDivision, static_cast<float> (division.getSelectedId() - 1));
     };
 
     halve.setTitle ("Half time");
@@ -136,13 +136,13 @@ TempoFxSection::TempoFxSection (dsp::ParameterStore& parameterStore)
     delayFeedback.setExplicitFocusOrder (8);
 
     reverbReturn.setTitle ("Reverb return");
+    division.setTitle ("Delay division");
     delayFeedback.setTitle ("Delay feedback");
     delayReturn.setTitle ("Delay return");
 
     for (auto* component : std::initializer_list<juce::Component*> { &tempoLabel,
                                                                      &tempoNote,
                                                                      &reverbLabel,
-                                                                     &delayLabel,
                                                                      &divisionLabel,
                                                                      &feedbackLabel,
                                                                      &delayReturnLabel,
@@ -151,12 +151,11 @@ TempoFxSection::TempoFxSection (dsp::ParameterStore& parameterStore)
                                                                      &doubleUp,
                                                                      &useDetected,
                                                                      &reverbReturn,
+                                                                     &division,
                                                                      &delayFeedback,
-                                                                     &delayReturn,
-                                                                     &division })
+                                                                     &delayReturn })
         addAndMakeVisible (component);
 
-    useDetected.setVisible (false);
     syncFromStore();
     setTempoInfo ({});
 }
@@ -176,7 +175,7 @@ juce::String TempoFxSection::describeTempo (const TempoInfo& tempo, double curre
 void TempoFxSection::setTempoInfo (const TempoInfo& tempo)
 {
     info = tempo;
-    useDetected.setVisible (info.overridden);
+    useDetected.setEnabled (info.overridden);
     showTempo();
     resized();
 }
@@ -192,21 +191,18 @@ void TempoFxSection::showTempo()
     }
 
     tempoNote.setText (describeTempo (info, current), juce::dontSendNotification);
-    tempoNote.setColour (
-        juce::Label::textColourId,
-        (! info.overridden && ! info.detected) ? warning : findColour (juce::Label::textColourId).withAlpha (0.8f));
+    tempoNote.setColour (juce::Label::textColourId,
+                         (! info.overridden && ! info.detected) ? theme::warning : theme::inkMuted);
 }
 
 void TempoFxSection::syncFromStore()
 {
-    const juce::ScopedValueSetter<bool> guard (syncing, true);
     reverbReturn.syncFromStore();
+    division.syncFromStore();
     delayFeedback.syncFromStore();
     delayReturn.syncFromStore();
-    division.setSelectedId (
-        static_cast<int> (std::lround (store.get (dsp::parameterIndex (dsp::GlobalControl::delayDivision)))) + 1,
-        juce::dontSendNotification);
     showTempo();
+    repaint(); // the division labels
 }
 
 void TempoFxSection::commitTempoText()
@@ -220,7 +216,7 @@ void TempoFxSection::commitTempoText()
         tempoNote.setText ("Tempo must be from " + juce::String (static_cast<int> (dsp::tempoMinBpm)) + " to "
                                + juce::String (static_cast<int> (dsp::tempoMaxBpm)) + " BPM.",
                            juce::dontSendNotification);
-        tempoNote.setColour (juce::Label::textColourId, warning);
+        tempoNote.setColour (juce::Label::textColourId, theme::warning);
         shownTempoText = bpmText (static_cast<double> (store.get (tempoIndex())));
         bpmEntry.setText (shownTempoText, false);
         return;
@@ -252,42 +248,67 @@ void TempoFxSection::chooseHalfOrDouble (bool half)
 
 void TempoFxSection::paint (juce::Graphics& g)
 {
-    g.setColour (findColour (juce::ResizableWindow::backgroundColourId).brighter (0.1f));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 6.0f);
+    // The tempo display.
+    const auto lcd = lcdArea.toFloat();
+    g.setColour (theme::lcd);
+    g.fillRoundedRectangle (lcd, 6.0f);
+    g.setColour (theme::lcdText.withAlpha (0.7f));
+    g.setFont (juce::FontOptions (10.0f, juce::Font::bold));
+    g.drawText ("BPM", lcd.withTrimmedRight (10.0f).withTrimmedBottom (9.0f), juce::Justification::bottomRight);
+
+    // The division selector's positions, printed around it.
+    const auto layout = getLookAndFeel().getSliderLayout (division);
+    const auto geometry = theme::knobGeometry (layout.sliderBounds.toFloat() + division.getPosition().toFloat());
+    const auto current = juce::roundToInt (store.get (dsp::parameterIndex (dsp::GlobalControl::delayDivision)));
+    const auto alpha = isEnabled() ? 1.0f : 0.45f;
+
+    for (int i = 0; i < dsp::numDelayDivisions; ++i)
+    {
+        const auto angle =
+            selectorStart
+            + (selectorEnd - selectorStart) * static_cast<float> (i) / static_cast<float> (dsp::numDelayDivisions - 1);
+        const auto at = geometry.centre.getPointOnCircumference (geometry.arcRadius + 13.0f, angle);
+        const auto selected = i == current;
+        g.setColour ((selected ? theme::ink : theme::inkMuted).withMultipliedAlpha (alpha));
+        g.setFont (juce::FontOptions (10.5f, selected ? juce::Font::bold : juce::Font::plain));
+        g.drawText (
+            shortDivisionName (i), juce::Rectangle<float> (40.0f, 14.0f).withCentre (at), juce::Justification::centred);
+    }
 }
 
 void TempoFxSection::resized()
 {
-    auto area = getLocalBounds().reduced (pad);
-    const auto third = (area.getWidth() - 2 * pad) / 3;
+    auto area = getLocalBounds();
+    auto tempo = area.removeFromRight (tempoWidth);
+    const auto column = area.getWidth() / 4;
 
-    auto tempoArea = area.removeFromLeft (third + 40);
-    area.removeFromLeft (pad);
-    tempoLabel.setBounds (tempoArea.removeFromTop (20));
-    auto row = tempoArea.removeFromTop (28);
-    bpmEntry.setBounds (row.removeFromLeft (72));
-    row.removeFromLeft (6);
-    halve.setBounds (row.removeFromLeft (44));
-    row.removeFromLeft (4);
-    doubleUp.setBounds (row.removeFromLeft (44));
-    row.removeFromLeft (6);
-    useDetected.setBounds (row.removeFromLeft (80));
-    tempoNote.setBounds (tempoArea.removeFromTop (22));
+    const std::array<std::pair<ParameterSlider*, juce::Label*>, 4> knobs { { { &reverbReturn, &reverbLabel },
+                                                                             { &division, &divisionLabel },
+                                                                             { &delayFeedback, &feedbackLabel },
+                                                                             { &delayReturn, &delayReturnLabel } } };
 
-    auto reverbArea = area.removeFromLeft (third - 40);
-    area.removeFromLeft (pad);
-    reverbLabel.setBounds (reverbArea.removeFromTop (20));
-    reverbReturn.setBounds (reverbArea.removeFromTop (28));
+    for (const auto& [knob, label] : knobs)
+    {
+        auto slot = area.removeFromLeft (column);
+        label->setBounds (slot.removeFromBottom (labelHeight));
+        knob->setBounds (slot);
+    }
 
-    delayLabel.setBounds (area.removeFromTop (20));
-    auto first = area.removeFromTop (28);
-    divisionLabel.setBounds (first.removeFromLeft (64));
-    division.setBounds (first.removeFromLeft (110));
-    first.removeFromLeft (10);
-    delayReturnLabel.setBounds (first.removeFromLeft (48));
-    delayReturn.setBounds (first);
-    auto second = area.removeFromTop (28);
-    feedbackLabel.setBounds (second.removeFromLeft (64));
-    delayFeedback.setBounds (second);
+    tempo.reduce (8, 0);
+    tempoLabel.setBounds (tempo.removeFromBottom (labelHeight));
+    tempoNote.setBounds (tempo.removeFromBottom (30));
+    tempo.removeFromBottom (4);
+
+    auto buttons = tempo.removeFromBottom (28);
+    const auto small = 40;
+    halve.setBounds (buttons.removeFromLeft (small));
+    buttons.removeFromLeft (6);
+    doubleUp.setBounds (buttons.removeFromLeft (small));
+    buttons.removeFromLeft (6);
+    useDetected.setBounds (buttons);
+
+    tempo.removeFromBottom (12);
+    lcdArea = tempo.removeFromBottom (44);
+    bpmEntry.setBounds (lcdArea.reduced (8, 3).withTrimmedRight (34)); // "BPM" sits in the right of the display
 }
 } // namespace snds

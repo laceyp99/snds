@@ -37,8 +37,27 @@ juce::Rectangle<float> StaticRenderer::fitRectangle (juce::Rectangle<float> boun
         .withCentre (bounds.getCentre());
 }
 
+void StaticRenderer::applyFrame (juce::Graphics& g, juce::Rectangle<float> bounds, const ArtworkInput& artwork)
+{
+    if (! artwork.circular)
+        return;
+
+    g.setColour (artwork.surround);
+    g.fillRect (bounds);
+
+    const auto diameter = juce::jmin (bounds.getWidth(), bounds.getHeight());
+    juce::Path circle;
+    circle.addEllipse (bounds.withSizeKeepingCentre (diameter, diameter));
+    g.reduceClipRegion (circle);
+}
+
 void StaticRenderer::paint (juce::Graphics& g)
 {
+    const juce::Graphics::ScopedSaveState state (g);
+
+    if (host != nullptr)
+        applyFrame (g, host->getLocalBounds().toFloat(), artwork);
+
     g.fillAll (juce::Colours::black);
 
     if (host != nullptr && artwork.isValid())

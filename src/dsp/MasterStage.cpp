@@ -29,7 +29,9 @@ MasterStage::MasterStage() noexcept
 void MasterStage::prepare (double sampleRate) noexcept
 {
     gain.reset (sampleRate, static_cast<double> (parameterSpec (masterGainIndex()).smoothingSeconds));
-    gain.setCurrentAndTargetValue (decibelsToGain (parameterSpec (masterGainIndex()).defaultValue));
+    // Unity, not the master parameter's default: the engine's output limiter is an instance that must
+    // pass the Original untouched from its first sample. The mix sets its own master gain every block.
+    gain.setCurrentAndTargetValue (1.0f);
     releaseCoefficient = static_cast<float> (1.0 - std::exp (-1.0 / (limiterReleaseSeconds * sampleRate)));
     limiterGain = 1.0f;
 }

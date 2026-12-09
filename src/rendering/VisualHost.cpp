@@ -377,6 +377,9 @@ void VisualHost::paint (juce::Graphics& g)
         return;
     }
 
+    // Framed like the tiers (a circle for the dust cap), so the stand-in matches what it replaces.
+    const juce::Graphics::ScopedSaveState state (g);
+    StaticRenderer::applyFrame (g, getLocalBounds().toFloat(), artwork);
     g.fillAll (juce::Colours::black);
 
     // The GL surface is out of view (occluded): show the plain artwork where it would have been.

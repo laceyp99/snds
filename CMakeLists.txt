@@ -150,6 +150,8 @@ snds_target_sources(snds_core
     src/ui/ErrorBanner.h
     src/ui/ImportPanel.cpp
     src/ui/ImportPanel.h
+    src/ui/Keys.cpp
+    src/ui/Keys.h
     src/ui/RecentList.cpp
     src/ui/RecentList.h
     src/ui/MainComponent.cpp
@@ -162,12 +164,18 @@ snds_target_sources(snds_core
     src/ui/MixPanel.h
     src/ui/ReadinessPanel.cpp
     src/ui/ReadinessPanel.h
+    src/ui/SongCard.cpp
+    src/ui/SongCard.h
     src/ui/SongPanel.cpp
     src/ui/StemCard.cpp
     src/ui/StemCard.h
+    src/ui/StemFxSection.cpp
+    src/ui/StemFxSection.h
     src/ui/SongPanel.h
     src/ui/TempoFxSection.cpp
     src/ui/TempoFxSection.h
+    src/ui/Theme.cpp
+    src/ui/Theme.h
     src/ui/TransportBar.cpp
     src/ui/TransportBar.h)
 
@@ -218,7 +226,12 @@ juce_add_gui_app(SNDS
     COMPANY_NAME "SNDS"
     COMPANY_COPYRIGHT "Copyright (c) 2026 Patrick Lacey"
     NEEDS_WEB_BROWSER FALSE
-    NEEDS_CURL FALSE)
+    NEEDS_CURL FALSE
+    # The exe's icon, which Windows also shows on the taskbar, title bar and shortcuts. The .ico gets
+    # 16, 32, 48 and 256 px: the wordmark-only tile serves up to 48 px, where the full logo's
+    # wordmark would be unreadable, and the full logo (woofer and wordmark) serves 256 px.
+    ICON_BIG "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/snds-icon.png"
+    ICON_SMALL "${CMAKE_CURRENT_SOURCE_DIR}/resources/icon/snds-icon-small.png")
 
 snds_target_sources(SNDS src/app/Main.cpp)
 target_link_libraries(SNDS PRIVATE snds_core)

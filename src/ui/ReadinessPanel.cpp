@@ -1,5 +1,7 @@
 #include "ui/ReadinessPanel.h"
 
+#include "ui/Theme.h"
+
 #include "app/ErrorReport.h"
 
 namespace snds
@@ -74,9 +76,7 @@ int ReadinessPanel::getPreferredHeight() const
 
 void ReadinessPanel::paint (juce::Graphics& g)
 {
-    const auto background = findColour (juce::ResizableWindow::backgroundColourId).brighter (0.15f);
-    g.setColour (background);
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+    theme::paintPlate (g, getLocalBounds().toFloat());
 
     const auto dot = juce::Rectangle<int> (padding, padding + 6, dotSize, dotSize).toFloat();
     g.setColour (statusColour());
@@ -142,16 +142,16 @@ juce::Colour ReadinessPanel::statusColour() const
     switch (current.state)
     {
         case Readiness::State::checking:
-            return juce::Colour (0xff8a8f98);
+            return theme::inkMuted;
         case Readiness::State::ready:
-            return juce::Colour (0xff3fb950);
+            return juce::Colour (0xff1a7f37);
         case Readiness::State::notSetUp:
         case Readiness::State::modelMissing:
-            return juce::Colour (0xffd29922);
+            return theme::warning;
         case Readiness::State::error:
-            return juce::Colour (0xfff85149);
+            return theme::error;
     }
 
-    return juce::Colour (0xfff85149);
+    return theme::error;
 }
 } // namespace snds

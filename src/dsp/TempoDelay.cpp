@@ -38,7 +38,8 @@ void TempoDelay::prepare (double sampleRate)
         static_cast<double> (parameterSpec (parameterIndex (GlobalControl::delayFeedback)).smoothingSeconds));
     returnGain.reset (
         sampleRate, static_cast<double> (parameterSpec (parameterIndex (GlobalControl::delayReturn)).smoothingSeconds));
-    feedback.setCurrentAndTargetValue (parameterSpec (parameterIndex (GlobalControl::delayFeedback)).defaultValue);
+    feedback.setCurrentAndTargetValue (parameterSpec (parameterIndex (GlobalControl::delayFeedback)).defaultValue
+                                       * maxFeedback);
     returnGain.setCurrentAndTargetValue (parameterSpec (parameterIndex (GlobalControl::delayReturn)).defaultValue);
 
     delayA = delayB =
@@ -87,9 +88,9 @@ void TempoDelay::setTempo (double bpm, DelayDivision division) noexcept
         startCrossfade (target);
 }
 
-void TempoDelay::setFeedback (float value) noexcept
+void TempoDelay::setFeedback (float gain) noexcept
 {
-    feedback.setTargetValue (clampParameterValue (parameterIndex (GlobalControl::delayFeedback), value));
+    feedback.setTargetValue (std::isfinite (gain) ? std::clamp (gain, 0.0f, maxFeedback) : 0.0f);
 }
 
 void TempoDelay::setReturn (float gain) noexcept

@@ -8,6 +8,7 @@
 #include "app/Settings.h"
 #include "app/WorkerLocation.h"
 #include "ui/MainComponent.h"
+#include "ui/Theme.h"
 
 namespace snds
 {
@@ -29,7 +30,7 @@ public:
         setUsingNativeTitleBar (true);
         setContentOwned (new MainComponent (workerLocation, readinessTimeoutMs, paths, settings, audio), true);
         setResizable (true, false);
-        setResizeLimits (720, 480, 10000, 10000);
+        setResizeLimits (980, 660, 10000, 10000);
         centreWithSize (getWidth(), getHeight());
         setVisible (true);
     }
@@ -54,6 +55,7 @@ public:
 
     void initialise (const juce::String&) override
     {
+        juce::LookAndFeel::setDefaultLookAndFeel (&lookAndFeel);
         options = AppOptions::parse (getCommandLineParameterArray());
         paths = DataPaths::fromEnvironment();
 
@@ -113,6 +115,7 @@ public:
     {
         mainWindow.reset(); // closes the audio dialog and unloads the engine before the device goes
         audio.reset();
+        juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         logInfo ("SNDS exiting");
         juce::Logger::setCurrentLogger (nullptr);
         logger.reset();
@@ -231,6 +234,7 @@ private:
     std::unique_ptr<RotatingFileLogger> logger;
     std::unique_ptr<Settings> settings;
     std::unique_ptr<AudioService> audio;
+    SndsLookAndFeel lookAndFeel; // before the window, so it outlives every component that uses it
     std::unique_ptr<MainWindow> mainWindow;
 };
 } // namespace

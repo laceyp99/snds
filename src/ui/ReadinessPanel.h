@@ -19,6 +19,10 @@ public:
     /** Height for the current content; changes when details are shown or hidden. */
     int getPreferredHeight() const;
 
+    /** Shows or hides the technical details (also the panel's own Show details button). */
+    void setDetailsShown (bool shouldShow);
+    bool areDetailsShown() const noexcept { return detailsShown; }
+
     std::function<void()> onRecheck;
     std::function<void()> onPreferredHeightChanged;
 
@@ -28,7 +32,6 @@ public:
 private:
     void timerCallback() override;
     void updateHeadline();
-    void setDetailsShown (bool shouldShow);
     juce::Colour statusColour() const;
 
     Readiness current;

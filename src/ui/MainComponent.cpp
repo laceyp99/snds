@@ -5,14 +5,33 @@
 #include "app/Logging.h"
 #include "app/WindowAttention.h"
 #include "ui/RecentList.h"
+#include "ui/SongCard.h"
+#include "ui/Theme.h"
 
 namespace snds
 {
 namespace
 {
-constexpr int margin = 16;
-constexpr int songPanelHeight = 340; // room for the visuals' controls and renderer detail line
+constexpr int margin = 24;
+constexpr int topBarHeight = 60;
+constexpr int keyWidth = 84;
+constexpr int songsWidth = 920;
 
+juce::Font titleFont()
+{
+    return juce::Font (juce::FontOptions (15.0f).withKerningFactor (0.18f));
+}
+
+enum MenuItem
+{
+    menuSongs = 1,
+    menuImport,
+    menuCache,
+    menuAudio,
+    menuDiagnostics,
+    menuResetMix,
+    menuFullscreen
+};
 } // namespace
 
 MainComponent::MainComponent (WorkerLocation location,
@@ -27,8 +46,14 @@ MainComponent::MainComponent (WorkerLocation location,
       audio (audioService)
 {
     readinessPanel.onRecheck = [this] { startReadinessCheck(); };
-    exportButton.onClick = [this] { exportDiagnostics(); };
-    page.addAndMakeVisible (exportButton);
+    menuButton.setTooltip ("Songs and import, song cache, audio settings, diagnostics, reset mix");
+    menuButton.onClick = [this] { showMenu(); };
+    addAndMakeVisible (menuButton);
+    songInfoButton.setTooltip ("Song details: length, tempo, the original and how the visuals are drawn");
+    songInfoButton.onClick = [this] { showSongCard(); };
+    addChildComponent (songInfoButton);
+    backButton.onClick = [this] { setSongsRequested (false); };
+    addChildComponent (backButton);
     noticeBanner.onAction = [this] (RecoveryKind kind)
     {
         if (kind == RecoveryKind::dismiss)
@@ -42,21 +67,26 @@ MainComponent::MainComponent (WorkerLocation location,
         }
     };
     noticeBanner.onPreferredHeightChanged = [this] { resized(); };
-    page.addChildComponent (noticeBanner);
-    songPanel.getTransport().onRecovery = [this] (RecoveryKind kind) { handleRecovery (kind); };
+    addChildComponent (noticeBanner);
+    transport.onRecovery = [this] (RecoveryKind kind) { handleRecovery (kind); };
     songPanel.onRendererFallback = [this] (const RendererFallbackInfo& info) { reportRendererFallback (info); };
     readinessPanel.onPreferredHeightChanged = [this] { resized(); };
     importPanel.onPreferredHeightChanged = [this] { resized(); };
-    viewport.setViewedComponent (&page, false);
-    viewport.setScrollBarsShown (true, false);
-    viewport.setScrollBarThickness (12);
-    addAndMakeVisible (viewport);
-    page.onPaint = [this] (juce::Graphics& g) { paintPage (g); };
-    page.onResized = [this] { layoutPage(); };
 
-    page.addAndMakeVisible (readinessPanel);
-    page.addAndMakeVisible (importPanel);
-    page.addAndMakeVisible (songPanel);
+    addChildComponent (readinessPanel);
+    addChildComponent (importPanel);
+    addChildComponent (songPanel); // behind the mix: its free middle passes clicks through to the speaker
+    addChildComponent (transport);
+
+    fxKey.setTitle ("Shared effects");
+    fxKey.onClick = [this]
+    {
+        if (mixPanel != nullptr)
+            mixPanel->setFxOpen (fxKey.getToggleState());
+
+        updateFxKey();
+    };
+    addChildComponent (fxKey);
 
     if (audio != nullptr)
     {
@@ -65,24 +95,27 @@ MainComponent::MainComponent (WorkerLocation location,
 
         mixPanel = std::make_unique<MixPanel> (audio->mix());
         mixPanel->setController (playback.get());
-        mixPanel->onPreferredHeightChanged = [this] { resized(); };
+        mixPanel->onLayoutChanged = [this]
+        {
+            resized();
+            updateFxKey(); // its own Close may have shut the effects
+        };
+        mixPanel->onLimiterChanged = [this] { updateFxKey(); };
         mixPanel->onTempoChosen = [this] (double bpm, const juce::String& mode) { applyTempoOverride (bpm, mode); };
         mixPanel->onTempoCleared = [this] { clearTempoOverride(); };
-        page.addAndMakeVisible (*mixPanel);
+        addChildComponent (*mixPanel);
 
         songPanel.setController (playback.get());
+        transport.setController (playback.get());
         songPanel.setMixService (&audio->mix()); // the visuals read the newest processor's analysis
         audio->devices().onStatusChanged = [this] (const audio::DeviceStatus&)
         {
             playback->deviceStatusChanged();
-            songPanel.getTransport().refresh();
+            transport.refresh();
             updateActionsAllowed();
         };
-        playback->onChanged = [this] { songPanel.getTransport().refresh(); };
+        playback->onChanged = [this] { transport.refresh(); };
         playback->deviceStatusChanged(); // the device may have started before this window
-
-        audioSettingsButton.onClick = [this] { showAudioSettings(); };
-        page.addAndMakeVisible (audioSettingsButton);
     }
 
     importPanel.setForceCpu (settings != nullptr && settings->getForceCpu());
@@ -122,6 +155,14 @@ MainComponent::MainComponent (WorkerLocation location,
             songPanel.setLocateEnabled (! status.isBusy());
             updateActionsAllowed();
 
+            if (status.state == SessionState::failed)
+                setSongsRequested (true); // the import area explains what went wrong
+
+            // The artwork question needs the import area's full height, and the window does not
+            // scroll: fold the worker details away so they cannot push it off the bottom.
+            if (status.state == SessionState::awaitingArtwork)
+                readinessPanel.setDetailsShown (false);
+
             if (status.justPrepared)
                 requestWindowAttention (*this);
         };
@@ -140,6 +181,8 @@ MainComponent::MainComponent (WorkerLocation location,
 
             refreshLibrary();
             updateActionsAllowed();
+            setSongsRequested (false); // straight to the player
+            refreshSongCard();         // a Locate that just passed: an open card shows the original
         };
 
         session->onSongClosed = [this]
@@ -157,6 +200,8 @@ MainComponent::MainComponent (WorkerLocation location,
 
             refreshLibrary();
             updateActionsAllowed();
+            closeSongCard(); // nothing to describe
+            resized();       // nothing open: the songs view
         };
 
         session->onBpmChanged = [this] (const OpenSong& song)
@@ -175,6 +220,8 @@ MainComponent::MainComponent (WorkerLocation location,
         {
             if (playback != nullptr && playback->view().canPlay() && playback->view().state != PlaybackState::playing)
                 playback->togglePlay();
+
+            setSongsRequested (false);
         };
         importPanel.onRecovery = [this] (RecoveryKind kind) { handleRecovery (kind); };
         importPanel.onArtworkChosen = [this] (ArtworkChoice choice) { session->provideArtwork (std::move (choice)); };
@@ -182,9 +229,6 @@ MainComponent::MainComponent (WorkerLocation location,
         importPanel.onLocateItem = [this] (const LibraryItem& item) { locateLibraryItem (item); };
         importPanel.onRemoveItem = [this] (const LibraryItem& item) { removeLibraryItem (item); };
         songPanel.onLocateOriginal = [this] { chooseOriginalFile(); };
-
-        cacheButton.onClick = [this] { showCacheWindow(); };
-        page.addAndMakeVisible (cacheButton);
 
         startQuarantine();
         refreshLibrary();
@@ -198,7 +242,8 @@ MainComponent::MainComponent (WorkerLocation location,
         importPanel.setStatus (unavailable);
     }
 
-    setSize (1180, 900);
+    updateFxKey();
+    setSize (1200, 800);
     startReadinessCheck();
 }
 
@@ -285,7 +330,8 @@ void MainComponent::updateActionsAllowed()
 {
     updateCacheLock();
     const bool idle = session != nullptr && ! session->status().isBusy();
-    importPanel.setImportAllowed (idle && readiness.isReady());
+    importAllowed = idle && readiness.isReady();
+    importPanel.setImportAllowed (importAllowed);
     importPanel.setOpenAllowed (idle);
 
     // Diagnostics describe an open song or a problem; with neither there is nothing to report.
@@ -296,7 +342,7 @@ void MainComponent::updateActionsAllowed()
         audio != nullptr ? audio->devices().getStatus().state : audio::DeviceStatus::State::running;
     const bool deviceFailed =
         deviceState == audio::DeviceStatus::State::lost || deviceState == audio::DeviceStatus::State::failed;
-    exportButton.setEnabled (songOpen || workerFailed || sessionFailed || deviceFailed);
+    diagnosticsAvailable = songOpen || workerFailed || sessionFailed || deviceFailed;
 }
 
 void MainComponent::chooseSourceFile()
@@ -306,7 +352,10 @@ void MainComponent::chooseSourceFile()
                           [safe = juce::Component::SafePointer<MainComponent> (this)] (const juce::FileChooser& fc)
                           {
                               if (safe != nullptr && safe->session != nullptr && fc.getResult() != juce::File())
+                              {
+                                  safe->setSongsRequested (true); // the progress is in the songs view
                                   safe->session->importSong (fc.getResult());
+                              }
                           });
 }
 
@@ -695,72 +744,258 @@ void MainComponent::readinessFinished (const Readiness& result)
         onReadinessChanged (result);
 }
 
-void MainComponent::paint (juce::Graphics& g)
+bool MainComponent::hasOpenSong() const
 {
-    g.fillAll (getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId));
+    return session != nullptr && session->openSong().has_value();
 }
 
-void MainComponent::paintPage (juce::Graphics& g)
+bool MainComponent::isSongsViewShown() const
 {
-    const auto background = getLookAndFeel().findColour (juce::ResizableWindow::backgroundColourId);
-    const auto text = getLookAndFeel().findColour (juce::Label::textColourId);
+    return songsRequested || ! hasOpenSong();
+}
 
-    g.fillAll (background);
+void MainComponent::setSongsRequested (bool requested)
+{
+    songsRequested = requested;
 
-    auto header = headerArea;
-    g.setColour (text);
-    g.setFont (juce::FontOptions (26.0f, juce::Font::bold));
-    g.drawText (appinfo::name, header.removeFromLeft (90), juce::Justification::centredLeft);
+    if (requested)
+        closeSongCard(); // the songs view hides the card's (i), for example after a failed Locate
 
-    g.setColour (text.withAlpha (0.6f));
-    g.setFont (juce::FontOptions (14.0f));
-    g.drawText ("v" + appinfo::version(), header.removeFromLeft (120), juce::Justification::centredLeft);
+    resized();
+}
+
+void MainComponent::updateFxKey()
+{
+    // Ink while the effects panel is open; a red dot while the limiter works (even with it closed).
+    const bool limiting = mixPanel != nullptr && mixPanel->master().isLimiterLit();
+    fxKey.setEnabled (mixPanel != nullptr);
+    fxKey.setToggleState (mixPanel != nullptr && mixPanel->isFxOpen(), juce::dontSendNotification);
+    fxKey.setAlert (limiting);
+    fxKey.setTooltip (limiting ? "The limiter is working: open the effects to lower the master or the sends"
+                               : "Reverb, delay, tempo and the master: open or close the effects");
+}
+
+void MainComponent::showSongCard()
+{
+    if (! hasOpenSong())
+        return;
+
+    auto card = std::make_unique<SongCard> (*session->openSong(), songPanel.getVisualsDetail());
+    card->onLocateOriginal = [this] { chooseOriginalFile(); };
+
+    // On the desktop (no parent), so the card can lie over the speaker's GL surface.
+    songCardBox = &juce::CallOutBox::launchAsynchronously (std::move (card), songInfoButton.getScreenBounds(), nullptr);
+}
+
+bool MainComponent::closeSongCard()
+{
+    if (songCardBox == nullptr)
+        return false;
+
+    // Esc or a click outside can already have ended it; it is deleted a message later.
+    const bool wasOpen = songCardBox->isCurrentlyModal();
+
+    // Hidden now; it goes on the next message.
+    songCardBox->setVisible (false);
+    songCardBox->dismiss();
+    songCardBox = nullptr;
+    return wasOpen;
+}
+
+void MainComponent::refreshSongCard()
+{
+    // The card copies the details when it opens, so replace it.
+    if (closeSongCard() && ! isSongsViewShown())
+        showSongCard();
+}
+
+void MainComponent::showMenu()
+{
+    const bool songOpen = hasOpenSong();
+    const bool songsShown = isSongsViewShown();
+
+    juce::PopupMenu menu;
+    menu.addItem (menuSongs, songsShown && songOpen ? "Back to the player" : "Songs and import", songOpen);
+    menu.addItem (menuImport, "Import song...", session != nullptr && importAllowed);
+    menu.addSeparator();
+    menu.addItem (menuCache, "Song cache...", cache != nullptr);
+    menu.addItem (menuAudio, "Audio settings...", audio != nullptr);
+    menu.addItem (menuDiagnostics, "Export diagnostics...", diagnosticsAvailable);
+    menu.addSeparator();
+    menu.addItem (menuResetMix, "Reset mix...", mixPanel != nullptr && songOpen);
+    menu.addItem (menuFullscreen, "Fullscreen visuals", songOpen);
+
+    menu.showMenuAsync (juce::PopupMenu::Options().withTargetComponent (&menuButton),
+                        [safe = juce::Component::SafePointer<MainComponent> (this)] (int chosen)
+                        {
+                            if (safe == nullptr)
+                                return;
+
+                            switch (chosen)
+                            {
+                                case menuSongs:
+                                    safe->setSongsRequested (! safe->isSongsViewShown());
+                                    break;
+                                case menuImport:
+                                    safe->chooseSourceFile();
+                                    break;
+                                case menuCache:
+                                    safe->showCacheWindow();
+                                    break;
+                                case menuAudio:
+                                    safe->showAudioSettings();
+                                    break;
+                                case menuDiagnostics:
+                                    safe->exportDiagnostics();
+                                    break;
+                                case menuResetMix:
+                                    if (safe->mixPanel != nullptr)
+                                        safe->mixPanel->requestResetMix();
+                                    break;
+                                case menuFullscreen:
+                                    safe->songPanel.enterFullscreen();
+                                    break;
+                                default:
+                                    break;
+                            }
+                        });
+}
+
+void MainComponent::paint (juce::Graphics& g)
+{
+    // The room: a wall, and a floor the speaker stands on.
+    g.fillAll (theme::wall);
+    g.setColour (theme::floor);
+    g.fillRect (0, floorY, getWidth(), getHeight() - floorY);
+
+    auto bar = topBar;
+    // The wordmark, the version and the song's name share one baseline, so they read as one line
+    // whatever their sizes.
+    const auto wordmark = juce::Font (juce::FontOptions (19.0f, juce::Font::bold).withKerningFactor (0.32f));
+    const auto versionFont = juce::Font (juce::FontOptions (12.0f));
+    const auto baseline =
+        static_cast<float> (topBar.getCentreY()) + (wordmark.getAscent() - wordmark.getDescent()) * 0.5f;
+
+    const auto wordmarkWidth = juce::GlyphArrangement::getStringWidth (wordmark, appinfo::name);
+    g.setColour (theme::ink);
+    g.setFont (wordmark);
+    g.drawSingleLineText (appinfo::name, bar.getX(), juce::roundToInt (baseline));
+    g.setColour (theme::inkMuted);
+    g.setFont (versionFont);
+    g.drawSingleLineText (
+        "v" + appinfo::version(), bar.getX() + juce::roundToInt (wordmarkWidth) + 8, juce::roundToInt (baseline));
+
+    if (titleText.isNotEmpty())
+    {
+        g.setColour (theme::ink);
+        g.setFont (titleFont());
+        g.drawSingleLineText (titleText, titleX, juce::roundToInt (baseline));
+    }
+
+    theme::paintPlate (g, bottomPlate.toFloat());
+}
+
+bool MainComponent::keyPressed (const juce::KeyPress& key)
+{
+    if (key.isKeyCode (juce::KeyPress::escapeKey) && mixPanel != nullptr && mixPanel->closePanels())
+        return true;
+
+    return false;
 }
 
 void MainComponent::resized()
 {
-    viewport.setBounds (getLocalBounds());
+    auto bounds = getLocalBounds();
+    topBar = bounds.removeFromTop (topBarHeight).reduced (margin, 0);
+    auto bar = topBar;
+    menuButton.setBounds (bar.removeFromRight (38).withSizeKeepingCentre (38, 38));
 
-    // The page is as tall as the window, or taller when everything needs more room (then it scrolls).
-    const auto mixHeight = mixPanel != nullptr ? mixPanel->getPreferredHeight() + margin : 0;
-    const auto needed = margin * 2 + 40 + margin / 2 + readinessPanel.getPreferredHeight() + margin
-                      + importPanel.getPreferredHeight() + margin + mixHeight + songPanelHeight;
-    const auto neededWithNotice = needed + (noticeBanner.isVisible() ? noticeBanner.getPreferredHeight() + margin : 0);
-    page.setSize (viewport.getMaximumVisibleWidth(), std::max (viewport.getHeight(), neededWithNotice));
-}
+    // The song's name, centred together with its (i), shortened to fit between the sides.
+    titleText = {};
 
-void MainComponent::layoutPage()
-{
-    auto bounds = page.getLocalBounds().reduced (margin);
+    if (hasOpenSong())
+    {
+        constexpr int infoSize = 24;
+        const auto font = titleFont();
+        auto title = juce::File::createFileWithoutCheckingPath (session->openSong()->song().source.fileName)
+                         .getFileNameWithoutExtension()
+                         .toUpperCase();
+        const auto room = static_cast<float> (juce::jmax (0, getWidth() - 2 * 260 - infoSize - 8));
 
-    headerArea = bounds.removeFromTop (40);
-    audioSettingsButton.setBounds (headerArea.removeFromRight (150).withSizeKeepingCentre (150, 28));
-    headerArea.removeFromRight (8);
-    cacheButton.setBounds (headerArea.removeFromRight (130).withSizeKeepingCentre (130, 28));
-    headerArea.removeFromRight (8);
-    exportButton.setBounds (headerArea.removeFromRight (180).withSizeKeepingCentre (180, 28));
-    bounds.removeFromTop (margin / 2);
+        while (title.isNotEmpty() && juce::GlyphArrangement::getStringWidth (font, title) > room)
+            title = title.dropLastCharacters (2) + juce::String::fromUTF8 ("\xe2\x80\xa6"); // ends in an ellipsis
+
+        titleText = title;
+        const auto width = juce::roundToInt (juce::GlyphArrangement::getStringWidth (font, title));
+        titleX = topBar.getCentreX() - (width + 8 + infoSize) / 2;
+        songInfoButton.setBounds (titleX + width + 8, topBar.getCentreY() - infoSize / 2, infoSize, infoSize);
+    }
+
+    songInfoButton.setVisible (titleText.isNotEmpty());
+
+    const bool songsView = isSongsViewShown();
+    backButton.setVisible (songsView && hasOpenSong());
+
+    if (backButton.isVisible())
+    {
+        bar.removeFromRight (10);
+        backButton.setBounds (bar.removeFromRight (160).withSizeKeepingCentre (160, 30));
+    }
+
+    bounds = bounds.reduced (margin, 0).withTrimmedBottom (18);
 
     if (noticeBanner.isVisible())
     {
         noticeBanner.setBounds (bounds.removeFromTop (noticeBanner.getPreferredHeight()));
-        bounds.removeFromTop (margin);
+        bounds.removeFromTop (12);
     }
 
-    readinessPanel.setBounds (bounds.removeFromTop (readinessPanel.getPreferredHeight()));
-    bounds.removeFromTop (margin);
+    readinessPanel.setVisible (songsView);
+    importPanel.setVisible (songsView);
+    songPanel.setVisible (! songsView);
+    transport.setVisible (! songsView);
+    fxKey.setVisible (! songsView);
 
-    songPanel.setBounds (bounds.removeFromBottom (songPanelHeight));
-    bounds.removeFromBottom (margin);
+    if (mixPanel != nullptr)
+        mixPanel->setVisible (! songsView);
+
+    if (songsView)
+    {
+        bottomPlate = {};
+        auto column = bounds.withSizeKeepingCentre (juce::jmin (bounds.getWidth(), songsWidth), bounds.getHeight());
+        readinessPanel.setBounds (column.removeFromTop (readinessPanel.getPreferredHeight()));
+        column.removeFromTop (12);
+        importPanel.setBounds (column);
+        floorY = juce::roundToInt (static_cast<float> (getHeight()) * 0.78f);
+        repaint();
+        return;
+    }
+
+    bottomPlate = bounds.removeFromBottom (TransportBar::preferredHeight + 20);
+    bounds.removeFromBottom (14);
+
+    auto inner = bottomPlate.reduced (18, 10);
+    fxKey.setBounds (inner.removeFromRight (keyWidth).withSizeKeepingCentre (keyWidth, 36));
+    inner.removeFromRight (10);
+    transport.setBounds (inner);
+
+    auto centre = bounds;
 
     if (mixPanel != nullptr)
     {
-        mixPanel->setBounds (bounds.removeFromBottom (mixPanel->getPreferredHeight()));
-        bounds.removeFromBottom (margin);
+        mixPanel->setBounds (bounds);
+        centre = mixPanel->getCentreArea() + mixPanel->getPosition();
     }
 
-    importPanel.setBounds (bounds);
-    page.repaint();
+    songPanel.setBounds (centre);
+
+    if (mixPanel != nullptr) // a floating mix panel may lie over the speaker
+        songPanel.setCoveredArea (mixPanel->getOverlayBounds() + mixPanel->getPosition() - songPanel.getPosition());
+
+    // The floor meets the wall a little above the speaker's feet.
+    const auto cabinet = songPanel.getCabinetBounds() + songPanel.getPosition();
+    floorY = cabinet.isEmpty() ? bottomPlate.getY() - 40 : cabinet.getBottom() - cabinet.getHeight() / 8;
+    repaint();
 }
 
 void MainComponent::reportRendererFallback (const RendererFallbackInfo& info)

@@ -1,4 +1,5 @@
 #include "ui/ImportPanel.h"
+#include "ui/Theme.h"
 
 #include "app/ProgressText.h"
 
@@ -32,14 +33,14 @@ public:
             return;
 
         if (selected)
-            g.fillAll (juce::Colours::white.withAlpha (0.12f));
+            g.fillAll (theme::accent.withAlpha (0.18f));
 
         const auto& item = items[static_cast<size_t> (row)];
         const auto text = panel.findColour (juce::Label::textColourId);
         g.setColour (text);
         g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
         g.drawText (item.title, 8, 0, width / 2, height, juce::Justification::centredLeft, true);
-        g.setColour (item.state == LibraryItem::State::ready ? text.withAlpha (0.65f) : juce::Colour (0xffd29922));
+        g.setColour (item.state == LibraryItem::State::ready ? text.withAlpha (0.65f) : theme::warning);
         g.setFont (juce::FontOptions (13.0f));
         g.drawText (item.subtitle, width / 2, 0, width / 2 - 8, height, juce::Justification::centredRight, true);
     }
@@ -283,8 +284,7 @@ void ImportPanel::refreshControls()
 
 void ImportPanel::paint (juce::Graphics& g)
 {
-    g.setColour (findColour (juce::ResizableWindow::backgroundColourId).brighter (0.15f));
-    g.fillRoundedRectangle (getLocalBounds().toFloat(), 8.0f);
+    theme::paintPlate (g, getLocalBounds().toFloat());
 }
 
 void ImportPanel::resized()

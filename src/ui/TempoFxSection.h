@@ -7,24 +7,15 @@
 
 namespace snds
 {
-/** A combo box that goes back to its default with Delete or Backspace, or "Reset" in the right-click
-    menu (a click with the main button opens the list as usual). */
-class ResettableComboBox final : public juce::ComboBox
-{
-public:
-    std::function<void()> onReset;
-    juce::String resetText { "Reset" };
-
-    bool keyPressed (const juce::KeyPress& key) override;
-    void mouseDown (const juce::MouseEvent& event) override;
-};
-
-/** The strip under the stem cards: tempo (shown, typed, halved or doubled), reverb return, and
-    the delay's division, feedback and return.
+/** The shared effects as a row of knobs, and the tempo: reverb return, the delay's division (a
+    five-position selector), feedback and return, then the tempo display (typed, halved, doubled,
+    or set back to the detected tempo).
 
     Tempo is the song's one global BPM. Choosing a value reports it through onTempoChosen; the
     owner writes it to the mix (tempo.bpm) and stores it in the song's package as the user's
     override. The detected tempo, or the 120 BPM default when nothing was detected, is flagged.
+    "Detected" is always shown and is enabled only while the tempo is the user's own, so the row
+    does not shift when it comes and goes.
 */
 class TempoFxSection final : public juce::Component
 {
@@ -50,12 +41,16 @@ public:
     /** The one-line tempo note for an info (also used by tests). */
     static juce::String describeTempo (const TempoInfo& info, double currentBpm);
 
+    /** The short name printed beside each position of the division selector ("1/8D" for dotted). */
+    static juce::String shortDivisionName (int division);
+
     // Direct access for tests.
     juce::TextEditor& tempoEditor() noexcept { return bpmEntry; }
     juce::Button& halveButton() noexcept { return halve; }
     juce::Button& doubleButton() noexcept { return doubleUp; }
     juce::Button& detectedButton() noexcept { return useDetected; }
-    ResettableComboBox& divisionBox() noexcept { return division; }
+    ParameterSlider& divisionKnob() noexcept { return division; }
+    ParameterSlider& reverbKnob() noexcept { return reverbReturn; }
     const juce::Label& noteLabel() const noexcept { return tempoNote; }
 
     /** Applies the text in the tempo box as if the user pressed Enter. */
@@ -71,14 +66,13 @@ private:
     dsp::ParameterStore& store;
     TempoInfo info;
 
-    juce::Label tempoLabel, tempoNote, reverbLabel, delayLabel, divisionLabel, feedbackLabel, delayReturnLabel;
+    juce::Label tempoLabel, tempoNote, reverbLabel, divisionLabel, feedbackLabel, delayReturnLabel;
     juce::TextEditor bpmEntry;
     juce::String
         shownTempoText; // what the box showed when SNDS last set it; the user has not edited it while it matches
     KeyButton halve, doubleUp, useDetected { "Detected" };
-    ParameterSlider reverbReturn, delayFeedback, delayReturn;
-    ResettableComboBox division;
-    bool syncing = false;
+    juce::Rectangle<int> lcdArea;
+    ParameterSlider reverbReturn, division, delayFeedback, delayReturn;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (TempoFxSection)
 };

@@ -87,6 +87,11 @@ struct ArtworkInput
     juce::Image image;
     ArtworkPalette palette;
 
+    /** How the picture is framed: the whole host (fullscreen), or a circle inscribed in it with
+        `surround` filling the corners (the dust cap of the player's speaker). */
+    bool circular = false;
+    juce::Colour surround = juce::Colours::black;
+
     bool isValid() const noexcept { return image.isValid(); }
 };
 

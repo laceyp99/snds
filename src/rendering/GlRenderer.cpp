@@ -40,10 +40,22 @@ uniform float grain;
 uniform vec2 sideBrightness;  // extra brightness towards the left and the right edge
 uniform float shift;          // horizontal drift
 uniform vec3 glowTint;
+uniform float circle;         // 1: show the artwork in the inscribed circle, `surround` outside it
+uniform vec3 surround;
 
 float hash (vec2 p)
 {
     return fract (sin (dot (p, vec2 (12.9898, 78.233))) * 43758.5453);
+}
+
+vec3 frame (vec3 colour)
+{
+    if (circle < 0.5)
+        return colour;
+
+    float d = length (uv - 0.5);
+    float edge = fwidth (d);
+    return mix (colour, surround, smoothstep (0.5 - edge, 0.5, d));
 }
 
 void main()
@@ -54,7 +66,7 @@ void main()
 
     if (any (lessThan (st, vec2 (0.0))) || any (greaterThan (st, vec2 (1.0))))
     {
-        fragColour = vec4 (0.0, 0.0, 0.0, 1.0);
+        fragColour = vec4 (frame (vec3 (0.0)), 1.0);
         return;
     }
 
@@ -84,7 +96,7 @@ void main()
     if (grain > 0.0)
         colour += (hash (floor (st * 512.0)) - 0.5) * 0.12 * grain;
 
-    fragColour = vec4 (clamp (colour * brightness, 0.0, 1.0), 1.0);
+    fragColour = vec4 (frame (clamp (colour * brightness, 0.0, 1.0)), 1.0);
 }
 )";
 
@@ -173,6 +185,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     {
         ArtworkInput converted;
         converted.palette = newArtwork.palette;
+        converted.circular = newArtwork.circular;
+        converted.surround = newArtwork.surround;
 
         if (newArtwork.image.isValid())
             converted.image = juce::SoftwareImageType().convert (newArtwork.image); // readable from the render thread
@@ -405,7 +419,7 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
             double start;
         } pace { frameStart };
 
-        glClearColor (0.0f, 0.0f, 0.0f, 1.0f);
+        glClearColor (surround.getFloatRed(), surround.getFloatGreen(), surround.getFloatBlue(), 1.0f);
         glClear (GL_COLOR_BUFFER_BIT);
 
         if (! ready.load())
@@ -460,6 +474,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         uSide->set (effects.leftBrightness, effects.rightBrightness);
         uShift->set (effects.shift);
         uTint->set (glowTint.getFloatRed(), glowTint.getFloatGreen(), glowTint.getFloatBlue());
+        uCircle->set (circular ? 1.0f : 0.0f);
+        uSurround->set (surround.getFloatRed(), surround.getFloatGreen(), surround.getFloatBlue());
 
         glBindVertexArray (vao);
         glDrawArrays (GL_TRIANGLE_STRIP, 0, 4);
@@ -514,6 +530,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         uSide.reset();
         uShift.reset();
         uTint.reset();
+        uCircle.reset();
+        uSurround.reset();
         shader.reset();
         uploadedGeneration = 0;
     }
@@ -532,6 +550,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         uSide = std::make_unique<Uniform> (*shader, "sideBrightness");
         uShift = std::make_unique<Uniform> (*shader, "shift");
         uTint = std::make_unique<Uniform> (*shader, "glowTint");
+        uCircle = std::make_unique<Uniform> (*shader, "circle");
+        uSurround = std::make_unique<Uniform> (*shader, "surround");
     }
 
     void createQuad()
@@ -571,6 +591,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         }
 
         uploadedGeneration = generation;
+        circular = snapshot.circular;
+        surround = snapshot.surround;
 
         if (! snapshot.isValid())
         {
@@ -654,12 +676,14 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     juce::OpenGLContext context;
     std::unique_ptr<juce::OpenGLShaderProgram> shader;
     std::unique_ptr<juce::OpenGLShaderProgram::Uniform> uArtwork, uFit, uScale, uBrightness, uDepth, uGlow, uGrain,
-        uSide, uShift, uTint;
+        uSide, uShift, uTint, uCircle, uSurround;
     juce::OpenGLTexture texture;
     juce::uint32 vao = 0, vbo = 0;
     std::uint64_t uploadedGeneration = 0;
     float artworkAspect = 1.0f;
     juce::Colour glowTint = juce::Colours::white;
+    bool circular = false;
+    juce::Colour surround = juce::Colours::black;
     int maxTextureSize = 0;
     bool hangDone = false;
 };

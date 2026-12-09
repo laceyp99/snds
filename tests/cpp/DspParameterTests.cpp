@@ -113,8 +113,9 @@ private:
         const auto global = [] (GlobalControl c) -> const ParameterSpec& { return parameterSpec (parameterIndex (c)); };
         expectEquals (global (GlobalControl::masterGain).minimum, -60.0f);
         expectEquals (global (GlobalControl::masterGain).maximum, 6.0f);
-        expectEquals (global (GlobalControl::masterGain).defaultValue, 0.0f);
-        expectEquals (global (GlobalControl::delayFeedback).maximum, 0.6f);
+        expectEquals (global (GlobalControl::masterGain).defaultValue, -3.0f); // headroom for the summed stems
+        expectEquals (global (GlobalControl::delayFeedback).maximum,
+                      1.0f); // an amount: 1 is the loop's safe maximum gain
         expectEquals (global (GlobalControl::reverbReturn).maximum, 1.0f);
         expectEquals (global (GlobalControl::delayReturn).maximum, 1.0f);
         expectEquals (global (GlobalControl::tempoBpm).minimum, 20.0f);
@@ -143,7 +144,7 @@ private:
         expectEquals (clampParameterValue (gain, -1000.0f), -60.0f);
         expectEquals (clampParameterValue (gain, std::numeric_limits<float>::quiet_NaN()), 0.0f);
         expectEquals (clampParameterValue (gain, std::numeric_limits<float>::infinity()), 0.0f);
-        expectEquals (clampParameterValue (parameterIndex (GlobalControl::delayFeedback), 2.0f), 0.6f);
+        expectEquals (clampParameterValue (parameterIndex (GlobalControl::delayFeedback), 2.0f), 1.0f);
         expectEquals (clampParameterValue (parameterIndex (GlobalControl::delayFeedback), -1.0f), 0.0f);
         expectEquals (clampParameterValue (parameterIndex (Stem::bass, StemControl::mute), 0.7f), 1.0f);
         expectEquals (clampParameterValue (parameterIndex (Stem::bass, StemControl::solo), 0.3f), 0.0f);
@@ -311,7 +312,7 @@ private:
         expect (store.read (snapshot) == ParameterStore::ReadResult::unchanged);
 
         expect (store.set (GlobalControl::delayFeedback, 5.0f));
-        expectEquals (store.get (parameterIndex (GlobalControl::delayFeedback)), 0.6f);
+        expectEquals (store.get (parameterIndex (GlobalControl::delayFeedback)), 1.0f);
         expect (store.set (GlobalControl::tempoBpm, std::numeric_limits<float>::quiet_NaN()) == false);
         expectEquals (store.get (parameterIndex (GlobalControl::tempoBpm)), 120.0f);
 
@@ -394,6 +395,9 @@ private:
             ++reads;
             contended += result == ParameterStore::ReadResult::contended;
             updates += result == ParameterStore::ReadResult::updated;
+
+            if (updates == 0)
+                continue; // the defaults (stems at 0 dB, the master at -3 dB) are not one transaction
 
             const auto g = snapshot[gains[0]];
             if (snapshot[gains[1]] != g || snapshot[gains[2]] != g || snapshot[gains[3]] != g || snapshot[master] != g
