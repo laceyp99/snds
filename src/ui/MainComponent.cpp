@@ -759,7 +759,7 @@ void MainComponent::setSongsRequested (bool requested)
     songsRequested = requested;
 
     if (requested)
-        closeSongCard(); // a failed Locate from the card: its (i) is hidden in the songs view
+        closeSongCard(); // the songs view hides the card's (i), for example after a failed Locate
 
     resized();
 }
