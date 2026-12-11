@@ -57,9 +57,14 @@ function(snds_install_shared_juce source_dir prefix)
         endif()
     endforeach()
 
-    file(RENAME "${work}/i" "${prefix}" RESULT renamed)
+    # Another build tree may have finished first. Check before renaming: on Windows a rename onto
+    # an existing folder retries for about a minute before it fails.
+    set(config "${prefix}/lib/cmake/JUCE-${SNDS_JUCE_VERSION}/JUCEConfig.cmake")
+    if(NOT EXISTS "${config}")
+        file(RENAME "${work}/i" "${prefix}" RESULT renamed)
+    endif()
     file(REMOVE_RECURSE "${work}")
-    if(renamed AND NOT EXISTS "${prefix}/lib/cmake/JUCE-${SNDS_JUCE_VERSION}/JUCEConfig.cmake")
+    if(NOT EXISTS "${config}")
         message(FATAL_ERROR "Could not move the shared JUCE into ${prefix}: ${renamed}")
     endif()
 endfunction()
@@ -74,6 +79,9 @@ if(SNDS_JUCE_CACHE_DIR)
         FetchContent_MakeAvailable(JUCE)
         snds_install_shared_juce("${juce_SOURCE_DIR}" "${SNDS_JUCE_PREFIX}")
     endif()
+    # find_package reuses a cached JUCE_DIR before PATHS, which would keep an existing build tree on
+    # the previous pin (same version, other commit) or the previous cache folder.
+    unset(JUCE_DIR CACHE)
     find_package(JUCE ${SNDS_JUCE_VERSION} EXACT CONFIG REQUIRED PATHS "${SNDS_JUCE_PREFIX}" NO_DEFAULT_PATH)
 else()
     FetchContent_Declare(JUCE ${_snds_juce_fetch_args})
