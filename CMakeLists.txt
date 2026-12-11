@@ -300,6 +300,29 @@ snds_target_sources(snds_tests
     tests/cpp/WorkerProtocolTests.cpp)
 
 target_link_libraries(snds_tests PRIVATE snds_core)
+
+# --- Precompiled headers ---------------------------------------------------------------------
+# Most SNDS sources include the large JUCE headers, so parsing them dominated a fresh build.
+# Each target parses them once instead. The JUCE module sources set configuration macros before
+# including their own headers, so they must not see the precompiled header.
+set(SNDS_PRECOMPILED_HEADERS
+    <juce_gui_basics/juce_gui_basics.h>
+    <juce_audio_formats/juce_audio_formats.h>
+    <juce_audio_devices/juce_audio_devices.h>
+    <algorithm>
+    <array>
+    <atomic>
+    <cmath>
+    <functional>
+    <memory>
+    <mutex>
+    <optional>
+    <thread>
+    <vector>)
+target_precompile_headers(snds_core PRIVATE ${SNDS_PRECOMPILED_HEADERS})
+target_precompile_headers(snds_tests PRIVATE ${SNDS_PRECOMPILED_HEADERS})
+file(GLOB snds_juce_module_sources "${JUCE_MODULES_DIR}/*/juce_*.c" "${JUCE_MODULES_DIR}/*/juce_*.cpp")
+set_source_files_properties(${snds_juce_module_sources} PROPERTIES SKIP_PRECOMPILE_HEADERS ON)
 target_compile_definitions(snds_tests PRIVATE SNDS_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 
 # The suite is split into shards that run as separate processes (`ctest --parallel`, which scripts/test.ps1

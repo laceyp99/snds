@@ -105,8 +105,12 @@ When asking for help, attach the output of `.\scripts\diagnostics.ps1` (see
 .\scripts\build.ps1 -Config Release
 ```
 
-The first run configures `build\` (Visual Studio 2022, x64) and downloads JUCE, which takes about
-45 seconds; the whole first build took about 3 minutes (182 s). `Release` is recommended for playing;
+The first run configures `build\` (Visual Studio 2022, x64). The first configure on a computer also
+downloads JUCE and installs it into `%LOCALAPPDATA%\snds-build`, which takes about a minute once; every
+later clone or worktree reuses that copy and configures in a few seconds. A fresh Debug build then takes
+about a minute and a fresh Release build about 2.5 minutes. Delete `%LOCALAPPDATA%\snds-build` to make
+the next configure install JUCE again. To keep JUCE inside `build\` instead, run CMake yourself with
+`cmake -S . -B build -DSNDS_JUCE_CACHE_DIR=` (an empty value); the scripts then reuse that setting. `Release` is recommended for playing;
 Debug (the default) is for development and runs slower. Debug and Release are separate builds, so
 `scripts\test.ps1` (which uses Debug) compiles the app a second time.
 

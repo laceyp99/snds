@@ -2,8 +2,9 @@
 .SYNOPSIS
     Configures the SNDS CMake build tree in build\ (Visual Studio 2022, x64).
 .DESCRIPTION
-    The first configure downloads the pinned JUCE archive and builds JUCE's juceaide helper,
-    which takes about a minute. Later runs reuse the build tree.
+    The first configure on a computer downloads the pinned JUCE archive and installs it into
+    %LOCALAPPDATA%\snds-build, which takes about a minute once. Every later clone or worktree
+    reuses that install and configures in a few seconds. Later runs reuse the build tree.
 #>
 param()
 
