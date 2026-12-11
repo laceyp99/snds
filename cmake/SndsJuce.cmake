@@ -11,12 +11,74 @@ set(SNDS_JUCE_VERSION 8.0.15)
 set(SNDS_JUCE_COMMIT 91ad83ae34a81e0833b1a2b0866f54846370ae53)
 set(SNDS_JUCE_SHA256 04f8d5055382582c757be9da069ea98338005f98248facd9c2804435ac853e70)
 
-FetchContent_Declare(JUCE
+# Setting up JUCE inside a build tree means building its juceaide helper, which took about 45 s
+# of every fresh configure. Instead, the first configure on a machine installs the pinned JUCE
+# into a shared folder, and every build tree (each clone or worktree) reuses it. An empty
+# SNDS_JUCE_CACHE_DIR keeps JUCE inside the build tree.
+if(DEFINED ENV{LOCALAPPDATA})
+    file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/snds-build" _snds_default_juce_cache)
+else()
+    set(_snds_default_juce_cache "")
+endif()
+set(SNDS_JUCE_CACHE_DIR "${_snds_default_juce_cache}" CACHE PATH
+    "Folder holding a JUCE install shared by all SNDS build trees; empty keeps JUCE in the build tree")
+
+set(_snds_juce_fetch_args
     URL "https://github.com/juce-framework/JUCE/archive/${SNDS_JUCE_COMMIT}.tar.gz"
     URL_HASH SHA256=${SNDS_JUCE_SHA256}
     DOWNLOAD_EXTRACT_TIMESTAMP TRUE)
 
-FetchContent_MakeAvailable(JUCE)
+# Configures, builds and installs the JUCE source in <source_dir> into <prefix>. It installs into a
+# private folder first and renames it into place, so <prefix> only ever holds a complete install,
+# even when two build trees configure at the same time.
+function(snds_install_shared_juce source_dir prefix)
+    string(RANDOM LENGTH 8 suffix)
+    # Short names: MSBuild fails once its tracking files pass 260 characters.
+    cmake_path(GET prefix PARENT_PATH cache_dir)
+    set(work "${cache_dir}/tmp-${suffix}")
+    set(generator_args -G "${CMAKE_GENERATOR}")
+    if(CMAKE_GENERATOR_PLATFORM)
+        list(APPEND generator_args -A "${CMAKE_GENERATOR_PLATFORM}")
+    endif()
+    if(CMAKE_MAKE_PROGRAM AND NOT CMAKE_GENERATOR MATCHES "^Visual Studio")
+        list(APPEND generator_args "-DCMAKE_MAKE_PROGRAM=${CMAKE_MAKE_PROGRAM}")
+    endif()
+
+    message(STATUS "Installing JUCE ${SNDS_JUCE_VERSION} into ${prefix} (once per machine, about a minute)")
+    foreach(step
+            "-S;${source_dir};-B;${work}/b;${generator_args};-DCMAKE_INSTALL_PREFIX=${work}/i"
+            "--build;${work}/b;--config;Release;--parallel"
+            "--install;${work}/b;--config;Release")
+        execute_process(COMMAND "${CMAKE_COMMAND}" ${step}
+            OUTPUT_VARIABLE output ERROR_VARIABLE output RESULT_VARIABLE result)
+        if(result)
+            file(REMOVE_RECURSE "${work}")
+            message(FATAL_ERROR "Installing the shared JUCE failed at: cmake ${step}\n${output}")
+        endif()
+    endforeach()
+
+    file(RENAME "${work}/i" "${prefix}" RESULT renamed)
+    file(REMOVE_RECURSE "${work}")
+    if(renamed AND NOT EXISTS "${prefix}/lib/cmake/JUCE-${SNDS_JUCE_VERSION}/JUCEConfig.cmake")
+        message(FATAL_ERROR "Could not move the shared JUCE into ${prefix}: ${renamed}")
+    endif()
+endfunction()
+
+if(SNDS_JUCE_CACHE_DIR)
+    string(SUBSTRING "${SNDS_JUCE_COMMIT}" 0 12 _snds_juce_short_commit)
+    set(SNDS_JUCE_PREFIX "${SNDS_JUCE_CACHE_DIR}/juce-${SNDS_JUCE_VERSION}-${_snds_juce_short_commit}")
+    if(NOT EXISTS "${SNDS_JUCE_PREFIX}/lib/cmake/JUCE-${SNDS_JUCE_VERSION}/JUCEConfig.cmake")
+        # A SOURCE_SUBDIR without a CMakeLists.txt makes FetchContent download (or use
+        # FETCHCONTENT_SOURCE_DIR_JUCE) without adding JUCE to this build.
+        FetchContent_Declare(JUCE ${_snds_juce_fetch_args} SOURCE_SUBDIR snds-source-only)
+        FetchContent_MakeAvailable(JUCE)
+        snds_install_shared_juce("${juce_SOURCE_DIR}" "${SNDS_JUCE_PREFIX}")
+    endif()
+    find_package(JUCE ${SNDS_JUCE_VERSION} EXACT CONFIG REQUIRED PATHS "${SNDS_JUCE_PREFIX}" NO_DEFAULT_PATH)
+else()
+    FetchContent_Declare(JUCE ${_snds_juce_fetch_args})
+    FetchContent_MakeAvailable(JUCE)
+endif()
 
 # Compiles the given JUCE modules into <target>, a static library, and re-exports their
 # include directories and compile definitions so that executables linking <target> can use

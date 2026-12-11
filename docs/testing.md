@@ -83,7 +83,7 @@ so treat the CPU figures as a best case.
 | Checkpoints | `htdemucs` 84 MB, `beat_this` about 8 MB |
 | `bootstrap.ps1 -Compute cpu` on a clean clone | 90 s |
 | `bootstrap.ps1` (automatic: CUDA) on a clean clone | 77 s |
-| `build.ps1` on a clean clone (Debug, then Release) | 182 s each; the configure step is about 45 s of it |
+| `build.ps1` in a fresh worktree, shared JUCE already installed | Debug 65 s, Release about 150 s; the configure step is about 4 s of it. The first configure on a computer adds about 70 s to install JUCE |
 | Python suite (`pytest`, 354 passed, 4 skipped) | 120 to 164 s |
 | C++ suite (`snds_tests`, default workloads), Release, one process | 69 s, 566,760 checks, 0 failed |
 | C++ suite, Debug, one process | 124 s on a busy machine, 566,773 checks, 0 failed |
