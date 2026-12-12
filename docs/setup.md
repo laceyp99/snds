@@ -110,9 +110,14 @@ downloads JUCE and installs it into `%LOCALAPPDATA%\snds-build`, which takes abo
 later clone or worktree reuses that copy and configures in a few seconds. A fresh Debug build then takes
 about a minute and a fresh Release build about 2.5 minutes. Delete `%LOCALAPPDATA%\snds-build` to make
 the next configure install JUCE again. To keep JUCE inside `build\` instead, run CMake yourself with
-`cmake -S . -B build -DSNDS_JUCE_CACHE_DIR=` (an empty value); the scripts then reuse that setting. `Release` is recommended for playing;
-Debug (the default) is for development and runs slower. Debug and Release are separate builds, so
-`scripts\test.ps1` (which uses Debug) compiles the app a second time.
+the command below (note the empty value at the end); the scripts then reuse that setting.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSNDS_JUCE_CACHE_DIR=
+```
+
+`Release` is recommended for playing; Debug (the default) is for development and runs slower. Debug and
+Release are separate builds, so `scripts\test.ps1` (which uses Debug) compiles the app a second time.
 
 Clone into an ordinary folder such as `C:\src\snds`. Under `%TEMP%`, MSBuild prints warning
 `MSB8029` ("The Intermediate directory or Output directory cannot reside under the Temp directory");
