@@ -9,6 +9,8 @@ folder, and **neither sends anything anywhere**. You decide whether to share the
 | `scripts\diagnostics.ps1` | Setup, bootstrap, build, or "worker not ready" problems, and anything before the app starts. |
 | **Export diagnostics...** in the app | Problems while using SNDS (import, preparation, playback, devices, graphics). Includes the logs. |
 
+The release zip does not include the script; use **Export diagnostics...** for every problem there.
+
 For an environment issue, please include the script output. For an app issue, include the zip.
 
 ## The report script

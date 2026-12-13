@@ -613,7 +613,7 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
                               + juce::String (result.exitCode) + ").";
     fail ("Preparing " + ctx.songName + " failed.",
           what,
-          "Run scripts\\diagnostics.ps1 for a report. The details are in the job folder: "
+          "Use Export diagnostics... in the menu for a report. The details are in the job folder: "
               + ctx.jobDir.getFullPathName(),
           result.protocolError.isNotEmpty() ? "unsupported_protocol" : "worker_crashed",
           result.stderrTail);

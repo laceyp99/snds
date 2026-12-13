@@ -9,7 +9,7 @@ namespace
 {
 constexpr auto bootstrapGuidance = "Run scripts\\bootstrap.ps1, then press Re-check.";
 constexpr auto modelGuidance = "Run scripts\\bootstrap.ps1 to download it, then press Re-check.";
-constexpr auto diagnosticsGuidance = "Run scripts\\diagnostics.ps1 for a full report.";
+constexpr auto diagnosticsGuidance = "Use Export diagnostics... in the menu for a full report.";
 
 const juce::StringArray modelProblems { "model_missing",           "model_size_mismatch", "model_unreadable",
                                         "model_hash_mismatch",     "bpm_model_missing",   "bpm_model_size_mismatch",

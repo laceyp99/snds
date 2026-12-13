@@ -69,7 +69,7 @@ foreach ($problem in $problems) {
 }
 
 if ($problems.Count -gt 0) {
-    Write-Host 'The worker is not ready. Run scripts\diagnostics.ps1 for details.' -ForegroundColor Red
+    Write-Host 'The worker is not ready. Open SNDS and use Export diagnostics... in the menu, or in a source checkout run scripts\diagnostics.ps1.' -ForegroundColor Red
     exit 1
 }
 

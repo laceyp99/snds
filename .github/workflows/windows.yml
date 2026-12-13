@@ -50,3 +50,6 @@ jobs:
 
       - name: Build and test C++ (Release)
         run: .\scripts\test.ps1 -Config Release -SkipPython
+
+      - name: Package the release zip
+        run: .\scripts\package.ps1
