@@ -6,10 +6,20 @@ SNDS is a local visual remix instrument for Windows 11 x64. You open a WAV or MP
 separates it on your machine into vocals, drums, bass, and other with a pinned Demucs
 `htdemucs` model, and you remix the stems while the artwork reacts to what you hear.
 
-**Status: alpha, built from source.** Nothing is uploaded; separation runs on your own CPU or
+**Status: alpha.** Nothing is uploaded; separation runs on your own CPU or
 NVIDIA GPU. Read [Known limitations](docs/known-limitations.md) before you share a bug report.
 
-## Quick start
+## Download
+
+Each release on the repository's Releases page has a `SNDS-<version>-windows-x64.zip`. It needs only
+Windows 11 x64 and [uv](https://docs.astral.sh/uv/getting-started/installation/), with no Visual Studio,
+CMake or Git. Unzip it, run `scripts\bootstrap.ps1` in the unzipped folder (about 1.5 minutes), then open
+`SNDS.exe`. The zip's `README.txt` has the details.
+
+The app is not code-signed, so Windows may warn about an unknown publisher the first time. Choose
+**More info**, then **Run anyway**.
+
+## Build from source
 
 You need Windows 11 x64, Git, [uv](https://docs.astral.sh/uv/getting-started/installation/),
 CMake 3.22 or newer, and Visual Studio 2022 (or Build Tools) with the "Desktop development with

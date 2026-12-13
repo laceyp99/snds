@@ -1,6 +1,7 @@
 # Setup
 
-SNDS is built from source on Windows 11 x64. The setup is three scripts: `bootstrap.ps1` (Python
+To use a release instead of building, see [Download](../README.md#download) in the README. This page
+covers building SNDS from source on Windows 11 x64. The setup is three scripts: `bootstrap.ps1` (Python
 worker and models), `build.ps1` (the app), `run.ps1` (launch). You do not activate a Python
 environment or call Demucs yourself.
 
@@ -175,3 +176,13 @@ size and SHA-256 content hash.
 Pull the new commit, then run `bootstrap.ps1` (it re-syncs the lockfile) and `build.ps1`. A song
 prepared by an older, incompatible version shows as incompatible in **Song cache...** and can be
 prepared again.
+
+## Making a release
+
+1. Set the new version in `project(SNDS VERSION ...)` in `CMakeLists.txt` and merge that to `main`.
+2. Tag the merge commit `v<version>`, for example `v0.1.0`, and push the tag.
+3. The `release` workflow builds the Release app, packages it with `scripts\package.ps1` and attaches
+   the zip to a draft release. Download the zip from the draft and try it, then publish the draft.
+
+`scripts\package.ps1` builds the same zip locally into `build\`. It holds `SNDS.exe`, the Visual C++
+runtime DLLs, the worker project, `bootstrap.ps1` and the license notices.
