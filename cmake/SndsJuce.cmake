@@ -13,8 +13,9 @@ set(SNDS_JUCE_SHA256 04f8d5055382582c757be9da069ea98338005f98248facd9c2804435ac8
 
 # Setting up JUCE inside a build tree means building its juceaide helper, which took about 45 s
 # of every fresh configure, and compiling its modules took most of every fresh build. Instead, the
-# first configure on a machine installs the pinned JUCE and its compiled modules into a shared
-# folder, and every build tree (each clone or worktree) reuses them. An empty SNDS_JUCE_CACHE_DIR
+# first configure on a machine installs the pinned JUCE into a shared folder, the first build of each
+# configuration adds its compiled modules there, and every build tree (each clone or worktree)
+# reuses them. An empty SNDS_JUCE_CACHE_DIR
 # keeps JUCE inside the build tree.
 if(DEFINED ENV{LOCALAPPDATA})
     file(TO_CMAKE_PATH "$ENV{LOCALAPPDATA}/snds-build" _snds_default_juce_cache)
