@@ -287,8 +287,10 @@ target_link_libraries(snds_tests PRIVATE snds_core)
 
 # --- Precompiled headers ---------------------------------------------------------------------
 # Most SNDS sources include the large JUCE headers, so parsing them dominated a fresh build.
-# snds_core parses them once instead, and the tests reuse the result.
-target_precompile_headers(snds_core PRIVATE
+# Each target parses them once instead. The tests build their own copy rather than reusing
+# snds_core's: reuse makes CMake copy snds_core's compiler PDB over the tests' PDB on every build,
+# which can leave unchanged test objects with "debugging information corrupt" (LNK1103).
+set(SNDS_PRECOMPILED_HEADERS
     <juce_gui_basics/juce_gui_basics.h>
     <juce_audio_formats/juce_audio_formats.h>
     <juce_audio_devices/juce_audio_devices.h>
@@ -302,7 +304,8 @@ target_precompile_headers(snds_core PRIVATE
     <optional>
     <thread>
     <vector>)
-target_precompile_headers(snds_tests REUSE_FROM snds_core)
+target_precompile_headers(snds_core PRIVATE ${SNDS_PRECOMPILED_HEADERS})
+target_precompile_headers(snds_tests PRIVATE ${SNDS_PRECOMPILED_HEADERS})
 
 target_compile_definitions(snds_tests PRIVATE SNDS_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 
