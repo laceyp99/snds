@@ -11,7 +11,9 @@ struct WorkerLocation
 
     juce::File root;
 
-    /** "--worker-root", "SNDS_WORKER_ROOT", or "build default", for logs and diagnostics. */
+    /** "--worker-root", "SNDS_WORKER_ROOT", "next to the app", or "build default", for logs and
+        diagnostics.
+    */
     juce::String source;
 
     /** The interpreter of the uv-managed environment that scripts\bootstrap.ps1 creates. */
@@ -24,15 +26,17 @@ struct WorkerLocation
     juce::StringArray commandFor (const juce::String& workerCommand) const;
 
     /** --worker-root if given, else SNDS_WORKER_ROOT (relative values resolve against
-        workingDirectory), else buildDefault.
+        workingDirectory), else besideApp if it holds a worker project (the release zip layout),
+        else buildDefault.
     */
     static WorkerLocation resolve (const juce::File& commandLineRoot,
                                    const juce::String& environmentRoot,
                                    const juce::File& workingDirectory,
+                                   const juce::File& besideApp,
                                    const juce::File& buildDefault);
 
-    /** resolve() with this process's environment and the worker folder of the source tree this
-        app was built from.
+    /** resolve() with this process's environment, the worker folder next to the executable, and
+        the worker folder of the source tree this app was built from.
     */
     static WorkerLocation fromEnvironment (const juce::File& commandLineRoot);
 };

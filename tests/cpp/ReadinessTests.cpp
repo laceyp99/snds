@@ -95,28 +95,44 @@ public:
     {
         const juce::File cwd ("C:\\cwd");
         const juce::File buildDefault ("C:\\src\\snds\\worker");
+        const juce::File noWorkerBesideApp ("C:\\nowhere\\worker");
 
         beginTest ("--worker-root wins over SNDS_WORKER_ROOT and the build default");
         {
-            const auto location =
-                WorkerLocation::resolve (juce::File ("D:\\cli\\worker"), "E:\\env\\worker", cwd, buildDefault);
+            const auto location = WorkerLocation::resolve (
+                juce::File ("D:\\cli\\worker"), "E:\\env\\worker", cwd, noWorkerBesideApp, buildDefault);
             expectEquals (location.root.getFullPathName(), juce::String ("D:\\cli\\worker"));
             expectEquals (location.source, juce::String ("--worker-root"));
         }
 
         beginTest ("SNDS_WORKER_ROOT wins over the build default; relative values use the working directory");
         {
-            const auto absolute = WorkerLocation::resolve ({}, "\"E:\\env\\worker\"", cwd, buildDefault);
+            const auto absolute =
+                WorkerLocation::resolve ({}, "\"E:\\env\\worker\"", cwd, noWorkerBesideApp, buildDefault);
             expectEquals (absolute.root.getFullPathName(), juce::String ("E:\\env\\worker"));
             expectEquals (absolute.source, juce::String (WorkerLocation::rootVariable));
 
-            const auto relative = WorkerLocation::resolve ({}, "..\\other\\worker", cwd, buildDefault);
+            const auto relative =
+                WorkerLocation::resolve ({}, "..\\other\\worker", cwd, noWorkerBesideApp, buildDefault);
             expectEquals (relative.root.getFullPathName(), juce::String ("C:\\other\\worker"));
+        }
+
+        beginTest ("A worker project next to the app wins over the build default");
+        {
+            const juce::TemporaryFile folder;
+            const auto besideApp = folder.getFile();
+            expect (besideApp.createDirectory().wasOk());
+            expect (besideApp.getChildFile ("pyproject.toml").replaceWithText ("[project]\n"));
+
+            const auto location = WorkerLocation::resolve ({}, {}, cwd, besideApp, buildDefault);
+            expect (location.root == besideApp);
+            expectEquals (location.source, juce::String ("next to the app"));
+            expect (besideApp.deleteRecursively());
         }
 
         beginTest ("The build default is used last");
         {
-            const auto location = WorkerLocation::resolve ({}, "  ", cwd, buildDefault);
+            const auto location = WorkerLocation::resolve ({}, "  ", cwd, noWorkerBesideApp, buildDefault);
             expect (location.root == buildDefault);
             expectEquals (location.source, juce::String ("build default"));
         }
