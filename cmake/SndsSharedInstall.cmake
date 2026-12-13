@@ -54,21 +54,34 @@ endfunction()
 
 # Deletes the installs in <cache_dir> that no build has used for SNDS_UNUSED_DAYS, such as those left
 # behind by a JUCE or compiler update. A build tree that still needs one installs it again. Folders
-# without the last-used file are never touched.
+# without the last-used file are never touched. Runs at most once a day, because Windows retries a
+# rename of a folder with an open file for about a minute before giving up.
 function(snds_remove_unused_installs cache_dir)
     string(TIMESTAMP now "%s" UTC)
+    set(last_cleanup_file "${cache_dir}/snds-last-cleanup.txt")
+    if(EXISTS "${last_cleanup_file}")
+        file(TIMESTAMP "${last_cleanup_file}" last_cleanup "%s" UTC)
+        math(EXPR next_cleanup "${last_cleanup} + 24 * 60 * 60")
+        if(now LESS next_cleanup)
+            return()
+        endif()
+    endif()
+    file(TOUCH "${last_cleanup_file}")
     math(EXPR oldest "${now} - ${SNDS_UNUSED_DAYS} * 24 * 60 * 60")
     file(GLOB last_used_files "${cache_dir}/*/${SNDS_LAST_USED_FILE}")
     foreach(file IN LISTS last_used_files)
         file(TIMESTAMP "${file}" last_used "%s" UTC)
         if(last_used AND last_used LESS oldest)
             cmake_path(GET file PARENT_PATH folder)
-            message(STATUS "Removing ${folder} (unused for ${SNDS_UNUSED_DAYS} days)")
             # Renamed first, so that an interrupted delete cannot leave a partial install in use.
             string(RANDOM LENGTH 8 suffix)
             file(RENAME "${folder}" "${cache_dir}/tmp-${suffix}" RESULT renamed)
             if(renamed EQUAL 0)
+                message(STATUS "Removed ${folder} (unused for ${SNDS_UNUSED_DAYS} days)")
                 file(REMOVE_RECURSE "${cache_dir}/tmp-${suffix}")
+            else()
+                message(WARNING "Could not remove ${folder}, unused for ${SNDS_UNUSED_DAYS} days; "
+                    "a file in it may be open. The next cleanup tries again tomorrow: ${renamed}")
             endif()
         endif()
     endforeach()
