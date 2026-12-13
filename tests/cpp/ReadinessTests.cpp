@@ -97,33 +97,33 @@ public:
         const juce::File buildDefault ("C:\\src\\snds\\worker");
         const juce::File noWorkerBesideApp ("C:\\nowhere\\worker");
 
-        beginTest ("--worker-root wins over SNDS_WORKER_ROOT and the build default");
+        // A real worker project next to the app, so the overrides are shown to win over it.
+        const juce::TemporaryFile folder;
+        const auto besideApp = folder.getFile();
+
+        beginTest ("--worker-root wins over SNDS_WORKER_ROOT and a worker next to the app");
         {
+            expect (besideApp.createDirectory().wasOk());
+            expect (besideApp.getChildFile ("pyproject.toml").replaceWithText ("[project]\n"));
+
             const auto location = WorkerLocation::resolve (
-                juce::File ("D:\\cli\\worker"), "E:\\env\\worker", cwd, noWorkerBesideApp, buildDefault);
+                juce::File ("D:\\cli\\worker"), "E:\\env\\worker", cwd, besideApp, buildDefault);
             expectEquals (location.root.getFullPathName(), juce::String ("D:\\cli\\worker"));
             expectEquals (location.source, juce::String ("--worker-root"));
         }
 
-        beginTest ("SNDS_WORKER_ROOT wins over the build default; relative values use the working directory");
+        beginTest ("SNDS_WORKER_ROOT wins over a worker next to the app; relative values use the working directory");
         {
-            const auto absolute =
-                WorkerLocation::resolve ({}, "\"E:\\env\\worker\"", cwd, noWorkerBesideApp, buildDefault);
+            const auto absolute = WorkerLocation::resolve ({}, "\"E:\\env\\worker\"", cwd, besideApp, buildDefault);
             expectEquals (absolute.root.getFullPathName(), juce::String ("E:\\env\\worker"));
             expectEquals (absolute.source, juce::String (WorkerLocation::rootVariable));
 
-            const auto relative =
-                WorkerLocation::resolve ({}, "..\\other\\worker", cwd, noWorkerBesideApp, buildDefault);
+            const auto relative = WorkerLocation::resolve ({}, "..\\other\\worker", cwd, besideApp, buildDefault);
             expectEquals (relative.root.getFullPathName(), juce::String ("C:\\other\\worker"));
         }
 
         beginTest ("A worker project next to the app wins over the build default");
         {
-            const juce::TemporaryFile folder;
-            const auto besideApp = folder.getFile();
-            expect (besideApp.createDirectory().wasOk());
-            expect (besideApp.getChildFile ("pyproject.toml").replaceWithText ("[project]\n"));
-
             const auto location = WorkerLocation::resolve ({}, {}, cwd, besideApp, buildDefault);
             expect (location.root == besideApp);
             expectEquals (location.source, juce::String ("next to the app"));
@@ -280,7 +280,7 @@ public:
                 1);
             expect (readiness.state == State::error);
             expect (readiness.headline.startsWith ("torch is installed but failed to import"));
-            expect (readiness.guidance.contains ("scripts\\diagnostics.ps1"));
+            expect (readiness.guidance.contains ("Export diagnostics..."));
             expect (readiness.details.contains ("    Traceback (most recent call last):"));
         }
 
@@ -333,7 +333,7 @@ public:
             const auto timedOut = interpretOutcome (ReadinessRun::Outcome::timedOut, 90.2);
             expect (timedOut.state == State::error);
             expect (timedOut.headline.contains ("90 seconds"));
-            expect (timedOut.guidance.contains ("scripts\\diagnostics.ps1"));
+            expect (timedOut.guidance.contains ("Export diagnostics..."));
         }
 
         beginTest ("State names are stable for logs and automation");
