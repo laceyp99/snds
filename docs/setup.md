@@ -105,10 +105,25 @@ When asking for help, attach the output of `.\scripts\diagnostics.ps1` (see
 .\scripts\build.ps1 -Config Release
 ```
 
-The first run configures `build\` (Visual Studio 2022, x64) and downloads JUCE, which takes about
-45 seconds; the whole first build took about 3 minutes (182 s). `Release` is recommended for playing;
-Debug (the default) is for development and runs slower. Debug and Release are separate builds, so
-`scripts\test.ps1` (which uses Debug) compiles the app a second time.
+The first run configures `build\` (Visual Studio 2022, x64). Add `-AppOnly` to skip the C++ tests.
+
+The first build on a computer also downloads and compiles JUCE, which adds about 2 minutes. The result is kept in
+`%LOCALAPPDATA%\snds-build` (about 180 MB for Release, plus 275 MB if you also build Debug), and every later
+clone or worktree reuses it. JUCE is compiled once for each configuration, so the first Debug build after a Release
+one adds about a minute. After that, a fresh Debug build takes about 20 seconds and a fresh Release build about 45.
+
+A new JUCE version or a Visual Studio compiler update adds a new copy. Once a day, a build deletes copies that nothing
+has used for 14 days. You can also delete the folder yourself at any time; the next build creates it again.
+
+To keep JUCE inside `build\` instead, run CMake yourself with the command below (note the empty value at the end);
+the scripts then reuse that setting.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSNDS_JUCE_CACHE_DIR=
+```
+
+`Release` is recommended for playing; Debug (the default) is for development and runs slower. Debug and
+Release are separate builds, so `scripts\test.ps1` (which uses Debug) compiles the app a second time.
 
 Clone into an ordinary folder such as `C:\src\snds`. Under `%TEMP%`, MSBuild prints warning
 `MSB8029` ("The Intermediate directory or Output directory cannot reside under the Temp directory");

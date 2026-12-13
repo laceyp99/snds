@@ -11,6 +11,8 @@ endif()
 set(CMAKE_CXX_STANDARD 20)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
+# SNDS has no C++20 modules, and scanning every source for them slows a fresh build by about 15%.
+set(CMAKE_CXX_SCAN_FOR_MODULES OFF)
 
 list(APPEND CMAKE_MODULE_PATH "${CMAKE_CURRENT_SOURCE_DIR}/cmake")
 include(SndsJuce)
@@ -18,7 +20,7 @@ include(SndsWarnings)
 
 enable_testing()
 
-# --- snds_core: SNDS logic plus the JUCE modules, compiled once -----------------------------
+# --- snds_core: SNDS logic, compiled once for the app and the tests --------------------------
 add_library(snds_core STATIC)
 
 snds_target_sources(snds_core
@@ -180,7 +182,7 @@ snds_target_sources(snds_core
     src/ui/TransportBar.h)
 
 # Build metadata is attached to the one source that needs it. A target-level definition would
-# make every version bump recompile all of JUCE.
+# make every version bump recompile all of snds_core.
 set_property(SOURCE src/app/AppInfo.cpp APPEND PROPERTY COMPILE_DEFINITIONS
     SNDS_VERSION_STRING="${PROJECT_VERSION}"
     SNDS_JUCE_VERSION_STRING="${SNDS_JUCE_VERSION}")
@@ -191,30 +193,12 @@ set_property(SOURCE src/app/WorkerLocation.cpp APPEND PROPERTY COMPILE_DEFINITIO
 
 target_include_directories(snds_core PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
 
-target_compile_definitions(snds_core PUBLIC
-    JUCE_WEB_BROWSER=0
-    JUCE_USE_CURL=0
-    JUCE_USE_MP3AUDIOFORMAT=1
-    JUCE_STRICT_REFCOUNTEDPOINTER=1)
-
 # Read sources as UTF-8 regardless of the machine's code page.
 target_compile_options(snds_core PUBLIC $<$<COMPILE_LANG_AND_ID:CXX,MSVC>:/utf-8>)
 
-snds_share_juce_modules(snds_core
-    juce::juce_core
-    juce::juce_events
-    juce::juce_data_structures
-    juce::juce_graphics
-    juce::juce_gui_basics
-    juce::juce_audio_basics
-    juce::juce_audio_devices
-    juce::juce_audio_formats
-    juce::juce_audio_utils
-    juce::juce_dsp
-    juce::juce_opengl)
-
 target_link_libraries(snds_core PUBLIC
     bcrypt
+    snds_juce
     juce::juce_recommended_config_flags
     juce::juce_recommended_lto_flags
     juce::juce_recommended_warning_flags)
@@ -300,6 +284,26 @@ snds_target_sources(snds_tests
     tests/cpp/WorkerProtocolTests.cpp)
 
 target_link_libraries(snds_tests PRIVATE snds_core)
+
+# --- Precompiled headers ---------------------------------------------------------------------
+# Most SNDS sources include the large JUCE headers, so parsing them dominated a fresh build.
+# snds_core parses them once instead, and the tests reuse the result.
+target_precompile_headers(snds_core PRIVATE
+    <juce_gui_basics/juce_gui_basics.h>
+    <juce_audio_formats/juce_audio_formats.h>
+    <juce_audio_devices/juce_audio_devices.h>
+    <algorithm>
+    <array>
+    <atomic>
+    <cmath>
+    <functional>
+    <memory>
+    <mutex>
+    <optional>
+    <thread>
+    <vector>)
+target_precompile_headers(snds_tests REUSE_FROM snds_core)
+
 target_compile_definitions(snds_tests PRIVATE SNDS_TESTDATA_DIR="${CMAKE_CURRENT_SOURCE_DIR}/testdata")
 
 # The suite is split into shards that run as separate processes (`ctest --parallel`, which scripts/test.ps1

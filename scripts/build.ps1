@@ -3,10 +3,13 @@
     Builds the SNDS app and C++ tests, configuring build\ first if needed.
 .PARAMETER Config
     Debug (default) or Release.
+.PARAMETER AppOnly
+    Build only the app, not the C++ tests.
 #>
 param(
     [ValidateSet('Debug', 'Release')]
-    [string] $Config = 'Debug'
+    [string] $Config = 'Debug',
+    [switch] $AppOnly
 )
 
 . "$PSScriptRoot\common.ps1"
@@ -22,6 +25,10 @@ if (-not (Test-Path -LiteralPath (Join-Path $SndsBuildDir 'CMakeCache.txt'))) {
 $cmake = Get-CMake
 
 Write-Step "Building $Config"
-Invoke-Native $cmake @('--build', $SndsBuildDir, '--config', $Config, '--parallel')
+$arguments = @('--build', $SndsBuildDir, '--config', $Config, '--parallel')
+if ($AppOnly) {
+    $arguments += @('--target', 'SNDS')
+}
+Invoke-Native $cmake $arguments
 Write-Host "Built build\SNDS_artefacts\$Config\SNDS.exe" -ForegroundColor Green
 exit 0

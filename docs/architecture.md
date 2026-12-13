@@ -5,7 +5,9 @@ are in `docs/protocol.md`.
 
 ## Targets
 
-- `snds_core` (static library): all SNDS code plus the JUCE modules, compiled once.
+- `snds_juce` (static library): the JUCE modules, compiled once per computer and shared by every checkout
+  (`cmake/SndsJuce.cmake`).
+- `snds_core` (static library): all SNDS code, compiled once for the app and the tests.
 - `SNDS`: the desktop app (`src/app/Main.cpp`). `snds_tests`: a JUCE `UnitTestRunner` console app.
   It doubles as the scripted fake worker for process tests (see below).
 
