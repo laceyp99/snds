@@ -23,9 +23,12 @@ Run these in Windows PowerShell 5.1. Clone into an ordinary folder (not under `%
 git clone <repository URL> snds
 cd snds
 .\scripts\bootstrap.ps1                 # worker environment (checks GPU and driver compatibility) + models, about 1.5 minutes
-.\scripts\build.ps1 -Config Release     # configures build\ on first use, about 4 minutes the first time on a computer, about 2.5 in later checkouts
+.\scripts\build.ps1 -Config Release -AppOnly   # about 2.5 minutes the first time on a computer, about 30 seconds in later checkouts
 .\scripts\run.ps1 -Config Release       # launch the app (the script waits until you close the window)
 ```
+
+To save about 40 seconds the first time, run `bootstrap.ps1` and `build.ps1` at the same time in two
+terminals. Wait for both to finish before you launch the app.
 
 When the window opens, its status line reads "Worker ready: CUDA on <GPU name>" or "Worker ready: CPU
 (no usable NVIDIA GPU)". If it says anything else, see [Setup](docs/setup.md#3-run).

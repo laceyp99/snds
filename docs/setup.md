@@ -105,12 +105,17 @@ When asking for help, attach the output of `.\scripts\diagnostics.ps1` (see
 .\scripts\build.ps1 -Config Release
 ```
 
-The first run configures `build\` (Visual Studio 2022, x64). The first configure on a computer also
-downloads JUCE and installs it into `%LOCALAPPDATA%\snds-build`, which takes about a minute once; every
-later clone or worktree reuses that copy and configures in a few seconds. A fresh Debug build then takes
-about a minute and a fresh Release build about 2.5 minutes. Delete `%LOCALAPPDATA%\snds-build` to make
-the next configure install JUCE again. To keep JUCE inside `build\` instead, run CMake yourself with
-the command below (note the empty value at the end); the scripts then reuse that setting.
+The first run configures `build\` (Visual Studio 2022, x64). Add `-AppOnly` to skip the C++ tests.
+
+The first build on a computer also downloads and compiles JUCE, which adds about 2 minutes. The result is kept in
+`%LOCALAPPDATA%\snds-build` (about 180 MB for Release, plus 275 MB if you also build Debug), and every later
+clone or worktree reuses it. A fresh Debug build then takes about 20 seconds and a fresh Release build about 45.
+
+A new JUCE version or a Visual Studio compiler update adds a new copy. Builds delete copies that nothing has used
+for 14 days. You can also delete the folder yourself at any time; the next build creates it again.
+
+To keep JUCE inside `build\` instead, run CMake yourself with the command below (note the empty value at the end);
+the scripts then reuse that setting.
 
 ```powershell
 cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DSNDS_JUCE_CACHE_DIR=
