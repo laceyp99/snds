@@ -1,6 +1,6 @@
 # Setup
 
-To use a release instead of building, see [Download](../README.md#download) in the README. This page
+To use a release instead of building, see [Download](https://github.com/laceyp99/snds#download) in the README. This page
 covers building SNDS from source on Windows 11 x64. The setup is three scripts: `bootstrap.ps1` (Python
 worker and models), `build.ps1` (the app), `run.ps1` (launch). You do not activate a Python
 environment or call Demucs yourself.
@@ -181,8 +181,12 @@ prepared again.
 
 1. Set the new version in `project(SNDS VERSION ...)` in `CMakeLists.txt` and merge that to `main`.
 2. Tag the merge commit `v<version>`, for example `v0.1.0`, and push the tag.
-3. The `release` workflow builds the Release app, packages it with `scripts\package.ps1` and attaches
-   the zip to a draft release. Download the zip from the draft and try it, then publish the draft.
+3. The `release` workflow runs Windows CI on the tagged commit, checks that the tag matches the
+   project version, then builds the ZIP with `scripts\package.ps1`. It tests CPU setup from the
+   extracted ZIP without downloading models before attaching the ZIP and its SHA-256 checksum
+   to a draft release.
+4. Download both files from the draft. [Verify the checksum](testing.md#release-zip), then try
+   the app with the models installed before publishing the draft by hand.
 
 `scripts\package.ps1` builds the same zip locally into `build\`. It holds `SNDS.exe`, the Visual C++
 runtime DLLs, the worker project, `bootstrap.ps1` and the license notices.

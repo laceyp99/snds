@@ -31,6 +31,22 @@ it, so decoding, MP3 gapless trimming, publishing, and the package on disk are t
 music without the model. CI (`.github\workflows\windows.yml`) runs the format check, the Debug
 suite, and the Release C++ suite on `windows-2022` with the CPU environment and no model download.
 
+### Release ZIP
+
+For a version tag, the release workflow runs the same Windows checks and packages the app on
+a fresh runner. It extracts the ZIP outside the checkout and runs the included
+`scripts\bootstrap.ps1 -Compute cpu -SkipModel` with a fresh `SNDS_HOME`. This checks that the
+packaged worker installs and reports readiness without models. App launch and real separation
+still need manual review.
+
+To check a download, put the ZIP and its `.zip.sha256` file in the same folder and run this
+there in PowerShell, replacing the example version. A match returns `True`.
+
+```powershell
+$zip = 'SNDS-0.1.0-windows-x64.zip'
+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq (Get-Content -LiteralPath "$zip.sha256").Split(' ')[0]
+```
+
 ### Fixtures
 
 `testdata\` holds a tiny synthetic MP3 and a 10 s excerpt of an owner-supplied track as WAV and
