@@ -139,7 +139,7 @@ The **FX** key opens the **shared effects** panel:
 The **Reverb send** and **Delay send** in a stem's panel are different controls: they set how much
 of that one stem goes into the shared reverb or delay. The returns above set how loud the shared
 effect is in the mix, for every stem at once.
-- **Tempo**: 20 to 400 BPM in the display. Type a value and press Enter, use **Ãƒâ€”Ã‚Â½** or **Ãƒâ€”2** for
+- **Tempo**: 20 to 400 BPM in the display. Type a value and press Enter, use **×½** or **×2** for
   half or double time, or **Detected** to go back to the detected tempo (it is greyed out while the
   tempo is already the detected one). A note under it says where the tempo came from ("Detected from
   the song", "Set by you (detected: 120)", or "Not detected: using 120 BPM until you set one"). The
