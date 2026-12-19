@@ -7,11 +7,11 @@ folder, and **neither sends anything anywhere**. You decide whether to share the
 | Use | When |
 |---|---|
 | `scripts\diagnostics.ps1` | Setup, bootstrap, build, or "worker not ready" problems, and anything before the app starts. |
-| **Export diagnostics...** in the app | Problems while using SNDS (import, preparation, playback, devices, graphics). Includes the logs. |
+| **Export diagnostics...** in the app | Problems while using SNDS (import, preparation, playback, devices, graphics). |
 
 The release zip does not include the script; use **Export diagnostics...** for every problem there.
 
-For an environment issue, please include the script output. For an app issue, include the zip.
+**Review the report before sharing.** Device names, custom paths and error messages can identify you.
 
 ## The report script
 
@@ -32,9 +32,9 @@ The sections, in order:
 | Data directories | The SNDS data folder and whether `SNDS_HOME` is set. |
 | Model | Whether the `htdemucs` checkpoint is present and verified. |
 | Worker environment | The worker's readiness check: Python, torch build, CUDA state, protocol version. |
-| Settings | **Use the CPU only**, whether an output device was chosen, and the recent songs. |
-| Cache | Cached songs by key (first 12 characters), size, and status. |
-| Logs | The log file names and sizes, and the last 20 lines of `app.log`. |
+| Settings | **Use the CPU only**, whether an output device was chosen, and the number of recent songs. |
+| Cache | The number of cached songs, their sizes and statuses, and total disk use. |
+| Logs | The log folder, number of files and total size. |
 | App build | Whether the Debug and Release app and test executables are built. |
 
 ## Export diagnostics... in the app
@@ -46,39 +46,27 @@ cannot be loaded). A "Save diagnostics" dialog suggests `snds-diagnostics-<date>
 your Documents folder. SNDS writes it in the background, shows it in Explorer, and a notice says
 "Diagnostics saved to <path>."
 
-The zip has:
+The zip contains just `diagnostics.txt`. It covers System, Data directories, Model, Worker
+environment, Settings, Cache and Logs, plus three sections that need the running app.
 
-- `diagnostics.txt`, with the same `##` sections as the script (System, Data directories, Model,
-  Worker environment, Settings, Cache, Logs) plus three that need the running app:
-  - **Application**: SNDS and JUCE versions, the build, and the worker folder.
-  - **Renderer**: what the visuals are using (GPU or fallback) and why.
-  - **Audio device**: the state, device names, sample rate and buffer size.
-- `logs\`: the last 256 KB of each log file in the data folder, starting at a line boundary.
+- **Application** shows SNDS and JUCE versions, the build and the worker folder.
+- **Renderer** shows what the visuals are using (GPU or fallback) and why.
+- **Audio device** shows the state, device names, sample rate and buffer size.
 
 For automation, `SNDS.exe --export-diagnostics <file.zip>` writes the same zip after the first
 readiness check and quits, without a dialog.
 
 ## What is redacted, and what is not
 
-**Redacted.** Every line and every log passes through the same rule: your user profile folder
-reads `%USERPROFILE%` and your local app data folder reads `%LOCALAPPDATA%`. The report has no
-separate fields for your computer name or Windows account name.
+Both reports replace your user profile and local app data paths with `%USERPROFILE%` and
+`%LOCALAPPDATA%`. They omit recent song titles and source paths, cache keys, song filenames,
+detailed cache errors, artwork and audio. They include only known settings. Log filenames
+and contents stay on disk because they can reveal which files you opened.
 
-**Not collected.** Song audio, stems, artwork, and cache files. Settings come from known fields
-only, so an unknown field is never copied (the script lists other keys by name, without values).
-The cache section holds only keys, sizes, status and file names.
-
-**Still present, so look before you send.**
-
-- Check **SNDS home**, the app and worker locations, and tool paths such as Python and CMake.
-  If your data folder is `D:\Pat\snds`, that path still shows the name Pat.
-- The list of recent songs includes each song's **title and original file path**. An external
-  path such as `D:\Music\Pat\Song.wav` also stays visible.
-- Logs name the files SNDS worked on, and error messages can quote them.
-- The report names your GPU, driver, CPU and installed tools.
-
-Open `diagnostics.txt` (or the zip) and edit or remove anything you do not want to share. A
-song title in a bug report is usually not needed; replace it if the file name is private.
+Check **SNDS home**, the app and worker locations, tool paths, device names and error messages.
+For example, `D:\Pat\snds` still shows the name Pat. The report also lists your hardware
+and software versions. Remove anything private from `diagnostics.txt` before you share it.
+If you edit the extracted text, send that copy and keep the original zip private.
 
 ## How to send it
 
@@ -97,5 +85,6 @@ during a failed rotation are lost from the file. Close the viewer so rotation ca
 If you see `app.log.rotating` or `worker.log.rotating`, it contains the previous active log
 waiting to enter the numbered archives.
 
-Failures also offer **Open logs folder**. A job also writes the worker's error output to
+Failures also offer **Open logs folder**. If someone needs a log excerpt, check it for song
+names and paths before sharing it. A job also writes the worker's error output to
 `worker-stderr.log` in its folder under `jobs\`.

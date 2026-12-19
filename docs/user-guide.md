@@ -199,7 +199,16 @@ touching the cache.
 
 Prepared songs reopen without running separation again. Source identity and alignment checks
 run in the background; their time depends on the original's size and storage speed. Songs live in
-`%LOCALAPPDATA%\snds\cache`. Nothing is removed unless you remove it.
+`%LOCALAPPDATA%\snds\cache`. If you reimport a damaged or incompatible song, SNDS keeps
+the old package until the replacement passes validation. Cancelling or failing preparation
+leaves the previous package in place. After a successful swap, the new song uses the
+artwork you just chose and the newly detected tempo. Previous BPM edits are lost.
+
+If SNDS cannot move the previous song aside, close SNDS and check the cache folder in
+File Explorer. A folder ending in `.previous` is a backup. If a folder with the same name
+without that suffix also exists, move the backup somewhere safe outside the cache before
+retrying the import. If only the backup exists, leave it in place and restart SNDS so it
+can restore the song.
 
 **Song cache...** lists every folder in the cache: playable songs (length, size, prepared date),
 entries made by another SNDS version, and damaged ones, each with the reason. The summary shows

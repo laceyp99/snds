@@ -115,6 +115,14 @@ MainComponent::MainComponent (WorkerLocation location,
             updateActionsAllowed();
         };
         playback->onChanged = [this] { transport.refresh(); };
+        playback->onOriginalRejected = [this] (const juce::String& key, const juce::String& reason)
+        {
+            if (session != nullptr && session->rejectOriginal (key, reason))
+            {
+                songPanel.setOriginalUnavailable (reason);
+                refreshSongCard();
+            }
+        };
         playback->deviceStatusChanged(); // the device may have started before this window
     }
 
@@ -133,6 +141,7 @@ MainComponent::MainComponent (WorkerLocation location,
     if (paths.has_value())
     {
         cache = std::make_unique<CacheStore> (*paths);
+        cache->recoverReplacements();
         originals = std::make_unique<OriginalLocations> (paths->home.getChildFile ("originals.json"));
 
         SessionEnvironment environment;
@@ -468,7 +477,7 @@ DiagnosticsInput MainComponent::gatherDiagnosticsInput() const
     {
         input.forceCpu = settings->getForceCpu();
         input.customAudioDevice = settings->getAudioDeviceState().isNotEmpty();
-        input.recents = settings->getRecentSongs();
+        input.recentSongCount = settings->getRecentSongs().size();
     }
 
     if (audio != nullptr)

@@ -283,12 +283,13 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "hang" || mode == "grandchild")
+    if (mode == "hang" || mode == "hang-cuda" || mode == "grandchild")
     {
         if (mode == "grandchild")
             spawnGrandchild (executable);
 
-        emit (acceptedEvent);
+        emit (mode == "hang-cuda" ? R"({"protocol":1,"type":"accepted","jobId":"job1","device":"cuda"})"
+                                  : acceptedEvent);
         emit (stageEvent ("decoding", 1));
         sleepForever(); // ignores the cancel line and stdin closing
         return 0;

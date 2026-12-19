@@ -83,7 +83,7 @@ def run(environ: Mapping[str, str] | None = None) -> int:
                 writer,
                 token,
                 separator_factory=factory,
-                model_dir=paths.models / "htdemucs",
+                paths=paths,
                 analyze_bpm=bpm.make_analyzer(model.beat_model_dir(paths)),
                 resolve_device=resolve,
             )
