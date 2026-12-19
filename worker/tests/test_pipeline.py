@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import errno
+from dataclasses import replace
 from pathlib import Path
 
 import numpy as np
@@ -20,6 +21,7 @@ from snds_worker import jobs_protocol, normalize
 from snds_worker.cancel import CancelToken
 from snds_worker.errors import JobFailure
 from snds_worker.fake_separator import FakeSeparator
+from snds_worker.jobs_protocol import ArtworkInfo
 
 STEMS = ("drums", "bass", "other", "vocals")
 
@@ -367,6 +369,8 @@ def test_cancel_at_each_stage(tmp_path: Path, stage: str) -> None:
     token = CancelToken()
     artwork = Path(make_request(tmp_path, source).job_dir) / "artwork.png"
     artwork.write_bytes(b"png")
+    unrelated = artwork.with_name("other.part")
+    unrelated.touch()
 
     def on_event(event):
         if event["type"] == "stage" and event["stage"] == stage:
@@ -386,6 +390,7 @@ def test_cancel_at_each_stage(tmp_path: Path, stage: str) -> None:
     assert run.stages[-1] == stage
     assert not run.package.exists()
     assert artwork.exists()  # the app's own files stay
+    assert unrelated.exists()
 
 
 def test_cancel_in_the_middle_of_separation(tmp_path: Path) -> None:
@@ -453,3 +458,65 @@ def test_broken_stdout_stops_the_job(tmp_path: Path) -> None:
     assert writer.broken
     assert run.exit_code == 12  # nothing can be reported; the job stops as cancelled
     assert not run.package.exists()
+
+
+def test_decoding_blocks_source_writes_and_replacement(tmp_path: Path) -> None:
+    source = write_wav(tmp_path / "song.wav", seconds=2)
+    other = tmp_path / "other.wav"
+    other.write_bytes(b"replacement")
+    checked = []
+
+    def overwrite_after_hash(event):
+        if event["type"] == "progress" and event["stage"] == "decoding":
+            with pytest.raises(PermissionError):
+                source.write_bytes(b"changed")
+            with pytest.raises(PermissionError):
+                other.replace(source)
+            checked.append(event["fraction"])
+
+    run = run_job(tmp_path, source, on_event=overwrite_after_hash)
+    assert run.terminal["type"] == "result", run.terminal
+    assert checked[-1] == 1.0
+    other.replace(source)  # released once decoding finishes
+
+
+@pytest.mark.parametrize("field", ["job_dir", "job_id", "cache_dir", "artwork", "package"])
+def test_invalid_job_paths_leave_existing_files_alone(tmp_path: Path, field: str) -> None:
+    source = write_wav(tmp_path / "song.wav", seconds=1)
+    request = make_request(tmp_path, source)
+    job = Path(request.job_dir)
+    art = tmp_path / "outside.png"
+    art.write_bytes(b"original")
+    if field == "job_dir":
+        job = tmp_path / "other"
+        job.mkdir()
+        request = replace(request, job_dir=str(job))
+    elif field == "job_id":
+        request = replace(request, job_id="other")
+    elif field == "cache_dir":
+        request = replace(request, cache_dir=str(tmp_path / "cache" / "wrong-key"))
+    elif field == "artwork":
+        request = replace(request, artwork=ArtworkInfo(str(art), "file"))
+    else:
+        (job / "package").mkdir()
+        (job / "package" / "existing").touch()
+    (job / "other.part").touch()
+    run = run_job(tmp_path, source, request=request, finalize="default")
+    assert run.exit_code == jobs_protocol.EXIT_INVALID_REQUEST
+    assert [event["type"] for event in run.events] == ["failure"]
+    assert art.read_bytes() == b"original"
+    assert (job / "other.part").exists()
+    if field == "package":
+        assert (job / "package" / "existing").exists()
+
+
+def test_replacement_is_published_under_job(tmp_path: Path) -> None:
+    source = write_wav(tmp_path / "song.wav", seconds=1)
+    request = make_request(tmp_path, source)
+    staged = Path(request.job_dir) / Path(request.cache_dir).name
+    run = run_job(
+        tmp_path, source, request=replace(request, cache_dir=str(staged)), finalize="default"
+    )
+    assert run.terminal["type"] == "result"
+    assert (staged / "song.json").is_file()
+    assert not Path(request.cache_dir).exists()

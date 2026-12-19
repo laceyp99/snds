@@ -9,6 +9,7 @@ drive the real pipeline with a fake separator.
 from __future__ import annotations
 
 import logging
+import os
 import shutil
 import time
 import traceback
@@ -20,13 +21,14 @@ from typing import Any
 import numpy as np
 
 from snds_worker import bpm as bpm_module
-from snds_worker import decode, diagnostics, jobs_protocol, normalize, separation, validate
+from snds_worker import decode, diagnostics, jobs_protocol, normalize, schema, separation, validate
 from snds_worker.cancel import CancelToken
 from snds_worker.decode import DecodedSource
 from snds_worker.errors import JobCancelled, JobFailure
 from snds_worker.finalize import finalize_package
 from snds_worker.jobs_protocol import EventWriter, PrepareRequest
 from snds_worker.normalize import WrittenStem
+from snds_worker.paths import DataPaths
 from snds_worker.separation import STEMS, SeparatorFactory
 from snds_worker.validate import ValidationReport
 
@@ -110,14 +112,24 @@ def scaled(reporter: Callable[[float], None], start: float, end: float) -> Calla
     return lambda fraction: reporter(start + (end - start) * min(1.0, max(0.0, fraction)))
 
 
-def remove_incomplete(job_dir: Path) -> None:
-    """Deletes the audio written so far (the package folder and temporary files).
-
-    Logs live in SNDS_HOME\\logs, and the app's own files in jobDir (such as artwork) stay.
-    """
-    shutil.rmtree(job_dir / PACKAGE_DIR, ignore_errors=True)
-    for leftover in job_dir.glob("*.part"):
-        leftover.unlink(missing_ok=True)
+def _validate_paths(request: PrepareRequest, paths: DataPaths) -> None:
+    job = Path(request.job_dir)
+    cache = Path(request.cache_dir)
+    key = schema.cache_key(request.source.sha256, request.source.size_bytes)
+    home = paths.home.resolve()
+    if job != paths.jobs / request.job_id or job.resolve() != home / "jobs" / request.job_id:
+        raise ValueError("jobDir must be the job's own directory under SNDS_HOME/jobs")
+    if not job.is_dir():
+        raise ValueError("jobDir must already exist")
+    expected_cache = job / key if cache.parent == job else paths.cache / key
+    if cache != expected_cache or cache.resolve() != home / expected_cache.relative_to(paths.home):
+        raise ValueError("cacheDir must match the source key in the cache or job directory")
+    if request.artwork:
+        art = Path(request.artwork.path)
+        if art.parent != job or art.resolve() != job.resolve() / art.name or ":" in art.name:
+            raise ValueError("artwork must be a direct file in jobDir")
+        if art.resolve() == Path(request.source.path).resolve():
+            raise ValueError("artwork cannot be the source file")
 
 
 def run_prepare(
@@ -126,13 +138,26 @@ def run_prepare(
     token: CancelToken,
     *,
     separator_factory: SeparatorFactory,
-    model_dir: Path,
+    paths: DataPaths,
     resolve_device: Callable[[str], str] = separation.resolve_device,
     analyze_bpm: BpmStage = bpm_not_available,
     finalize: FinalizeStage = finalize_package,
 ) -> int:
     """Runs the job to its terminal event and returns the matching exit code."""
-    job_dir = Path(request.job_dir)
+    package = Path(request.job_dir) / PACKAGE_DIR
+    try:
+        _validate_paths(request, paths)
+        package.mkdir()
+        created = package.stat()
+    except (FileExistsError, ValueError, RuntimeError) as error:
+        writer.emit(jobs_protocol.failure("invalid_request", str(error)))
+        return jobs_protocol.EXIT_INVALID_REQUEST
+    except OSError as error:
+        writer.emit(
+            jobs_protocol.failure("finalize_failed", f"Cannot create the job package: {error}")
+        )
+        return jobs_protocol.EXIT_JOB_FAILED
+
     device = "cpu"
     try:
         device = resolve_device(request.compute_preference)
@@ -144,16 +169,14 @@ def run_prepare(
             token,
             device,
             separator_factory,
-            model_dir,
+            paths,
             analyze_bpm,
             finalize,
         )
     except JobCancelled as cancel:
-        remove_incomplete(job_dir)
         log.info("Job %s cancelled (%s)", request.job_id, cancel.reason)
         terminal = jobs_protocol.cancelled(cancel.reason)
     except JobFailure as error:
-        remove_incomplete(job_dir)
         log.error("Job %s failed: [%s] %s", request.job_id, error.code, error.message)
         if error.details:
             log.error("%s", error.details)
@@ -165,7 +188,6 @@ def run_prepare(
             suggested_action=error.suggested_action,
         )
     except Exception as error:
-        remove_incomplete(job_dir)
         log.exception("Job %s failed unexpectedly", request.job_id)
         known = separation.classify_error(error, device)  # memory and disk exhaustion
         if known.code != "separation_failed":
@@ -183,6 +205,14 @@ def run_prepare(
                 details="".join(traceback.format_exception(error))[-4000:],
             )
 
+    if terminal["type"] != "result":
+        try:
+            if os.path.samestat(created, package.stat()):
+                shutil.rmtree(package)
+        except FileNotFoundError:
+            pass
+        except OSError:
+            log.warning("Could not remove the incomplete package %s", package, exc_info=True)
     writer.emit(terminal)
     return jobs_protocol.exit_code_for(terminal)
 
@@ -193,7 +223,7 @@ def _run_stages(
     token: CancelToken,
     device: str,
     separator_factory: SeparatorFactory,
-    model_dir: Path,
+    paths: DataPaths,
     analyze_bpm: BpmStage,
     finalize: FinalizeStage,
 ) -> dict[str, Any]:
@@ -222,14 +252,14 @@ def _run_stages(
     # 1. decoding
     reporter = begin("decoding")
     source_path = Path(request.source.path)
-    decode.verify_source(
+    with decode.verified_source(
         source_path,
         request.source.size_bytes,
         request.source.sha256,
         token,
         scaled(reporter, 0.0, decode.HASH_SHARE),
-    )
-    source = decode.decode_source(source_path, token, scaled(reporter, decode.HASH_SHARE, 1.0))
+    ) as stream:
+        source = decode.decode_source(stream, token, scaled(reporter, decode.HASH_SHARE, 1.0))
     end("decoding", reporter)
 
     package_dir = Path(request.job_dir) / PACKAGE_DIR
@@ -237,9 +267,7 @@ def _run_stages(
     try:
         # 2. separating
         reporter = begin("separating", eta=True)
-        shutil.rmtree(package_dir, ignore_errors=True)
-        package_dir.mkdir(parents=True)
-        separator = separator_factory(device, model_dir)
+        separator = separator_factory(device, paths.models / "htdemucs")
         wav = normalize.to_model_input(source)
         token.raise_if_cancelled()
         separated = separator.separate(wav, reporter, token)
@@ -291,6 +319,10 @@ def _run_stages(
         timings=timings,
         started_at=started,
     )
+    try:
+        _validate_paths(request, paths)
+    except (OSError, ValueError, RuntimeError) as error:
+        raise JobFailure("finalize_failed", f"Job paths changed: {error}") from error
     summary = finalize(job, token)
     end("finalizing", reporter)
     log.info("Job %s finished in %.1f s", request.job_id, time.monotonic() - started)

@@ -107,11 +107,11 @@ stream.
 |---|---|
 | `jobId` | 1 to 64 characters of `A-Z a-z 0-9 _ -`, starting alphanumeric. Safe as a folder name. |
 | `source.path` | Absolute Windows path (drive letter or UNC). The file is read in place and never copied or modified. |
-| `source.sizeBytes`, `source.sha256` | Computed by the app; the worker re-verifies the size (and the hash while decoding) and fails with `source_changed` on a mismatch. SHA-256 is lowercase hex. |
-| `jobDir` | Absolute. Temporary work directory the app created under `SNDS_HOME\jobs\<jobId>`. The worker writes everything here first. |
-| `cacheDir` | Absolute. The final package location `SNDS_HOME\cache\<key>`; it must not exist yet. Same volume as `jobDir`. |
+| `source.sizeBytes`, `source.sha256` | Computed by the app; the worker re-verifies the size and hash before decoding and fails with `source_changed` on a mismatch. SHA-256 is lowercase hex. |
+| `jobDir` | Absolute. The app creates `SNDS_HOME\jobs\<jobId>`. The worker checks this path and creates a fresh `package` folder before acceptance. An existing package or a path redirected outside the job is rejected with `invalid_request`. |
+| `cacheDir` | Absolute. The worker accepts `SNDS_HOME\cache\<key>` or, for a replacement staged for the app, `jobDir\<key>`. It derives the key from the requested SHA-256 and byte count and checks the resolved destination. |
 | `compute.preference` | `"auto"`: validated CUDA if the readiness check found it healthy, else CPU. `"cpu"`: force CPU (the user setting, or an explicit CPU retry after a `retry_cpu` failure). |
-| `artwork` | Optional or `null`. `path` is an image the app already wrote into `jobDir` (the worker moves it into the package as `artwork.<ext>`). `origin` is `"embedded"`, `"file"` (user picked), or `"fallback"` (generated). When absent the package records `origin: "fallback"` with no file. |
+| `artwork` | Optional or `null`. `path` is an image the app wrote directly into `jobDir`, distinct from the source (the worker moves it into the package as `artwork.<ext>`). `origin` is `"embedded"`, `"file"` (user picked), or `"fallback"` (generated). When absent the package records `origin: "fallback"` with no file. |
 
 Unknown extra fields are ignored. Any violation fails with `invalid_request` and exit 10 (an
 unsupported `protocol` fails with exit 11 instead; the version is checked first).
@@ -212,13 +212,15 @@ Implementation: `worker/src/snds_worker/{prepare,pipeline,decode,separation,norm
   CUDA only if a small kernel runs on it right now (`cpu` never touches CUDA), so `accepted`
   arrives a few seconds after launch (the time to import PyTorch).
 - **`decoding`.** Re-verifies `source.sizeBytes` and the SHA-256 of the whole file
-  (`source_changed` on a mismatch; `source_unreadable` if it cannot be opened), then decodes it
-  to float32. Accepted: WAV (`WAV`, `WAVEX`, `RF64`) with 8/16/24/32-bit PCM or 32/64-bit float
-  samples, and MP3; mono or stereo; 8 kHz to 192 kHz; at most 30 minutes. The format is detected from the content,
-  not the extension. Rejections: any other container, WAV sample format, channel count, or rate
+  (`source_changed` on a mismatch; `source_unreadable` if it cannot be opened), then decodes the
+  same bytes to float32. A single Windows read handle permits other readers and blocks writes
+  and replacement until decoding finishes. Supported formats include WAV (`WAV`, `WAVEX`,
+  `RF64`) with 8/16/24/32-bit PCM or 32/64-bit float samples, and MP3. Both accept mono or
+  stereo, 8 kHz to 192 kHz, and at most 30 minutes. Format detection uses the content.
+  Any other container, WAV sample format, channel count, or rate
   is `source_unsupported` with an actionable message; unreadable or inconsistent audio (NaN or
-  infinite samples, no frames, an MP3 whose decode is shorter than its MPEG frame count) is
-  `decode_failed`. The source file is only ever opened for reading.
+  infinite samples, no frames, WAV container or data lengths beyond the file, an MP3 whose
+  decode is shorter than its MPEG frame count) is `decode_failed`. The source file is only ever opened for reading.
 - **`separating`.** Loads the pinned htdemucs checkpoint from `SNDS_HOME\models\htdemucs`
   after verifying its size and SHA-256 (`model_missing` + `fetch_model` otherwise; nothing is
   downloaded at job time), resamples the source to 44.1 kHz stereo (mono is duplicated), and runs
@@ -253,9 +255,9 @@ Implementation: `worker/src/snds_worker/{prepare,pipeline,decode,separation,norm
 - **`finalizing`.** Publishing the package (section 5.3).
 
 Package folder: everything is written to `jobDir\package\`; `song.json` is added there last
-and the folder is renamed to `cacheDir`. On `cancelled` **and** on `failure` the worker deletes
-`jobDir\package` (and any `*.part` files) before writing the terminal event, so no incomplete
-audio remains; other files in `jobDir` (such as the app's artwork) and the worker log
+and the folder is renamed to `cacheDir`. On `cancelled` **and** on `failure` the worker removes
+only the `jobDir\package` folder it created before writing the terminal event. Other files in
+`jobDir` (including unrelated `*.part` files) and the worker log
 (`SNDS_HOME\logs\worker.log`) are kept. If the app closes the worker's stdout, the job stops as
 `cancelled`.
 

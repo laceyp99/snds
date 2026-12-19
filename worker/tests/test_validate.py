@@ -20,7 +20,8 @@ def package(tmp_path: Path):
     source_path = write_wav(tmp_path / "song.wav", 44_100, 10.0)
     run = run_job(tmp_path, source_path)
     assert run.exit_code == 0, run.events[-1]
-    source = decode.decode_source(source_path, CancelToken(), lambda _f: None)
+    with source_path.open("rb") as stream:
+        source = decode.decode_source(stream, CancelToken(), lambda _f: None)
     return run.package, source
 
 

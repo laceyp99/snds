@@ -10,10 +10,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
-from collections.abc import Callable
+import os
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import Any, BinaryIO
 
 import numpy as np
 import soundfile as sf
@@ -52,39 +54,53 @@ class DecodedSource:
         return self.frames / self.sample_rate
 
 
-def verify_source(
+def _read_only_handle(path: str, _flags: int) -> int:
+    """Allow other readers, deny writes and replacement until the handle closes."""
+    import _winapi
+    import msvcrt
+
+    share_read = 1  # FILE_SHARE_READ
+    handle = _winapi.CreateFile(
+        path, _winapi.GENERIC_READ, share_read, 0, _winapi.OPEN_EXISTING, 0, 0
+    )
+    try:
+        return msvcrt.open_osfhandle(handle, os.O_RDONLY | os.O_BINARY)
+    except OSError:
+        _winapi.CloseHandle(handle)
+        raise
+
+
+@contextmanager
+def verified_source(
     path: Path, expected_size: int, expected_sha256: str, token: CancelToken, progress: Progress
-) -> None:
-    """Checks the size, then the SHA-256 of the whole file, against the request.
-
-    Raises JobFailure source_unreadable (cannot be opened or read) or source_changed.
-    """
+) -> Iterator[BinaryIO]:
+    """Hash and decode through one read-only handle so the bytes cannot change in between."""
     try:
-        size = path.stat().st_size
-    except OSError as error:
-        raise JobFailure(
-            "source_unreadable",
-            f"The source file cannot be read: {error.strerror or error}.",
-            details=f"{type(error).__name__}: {error}",
-            suggested_action="relocate_source",
-        ) from error
+        with open(path, "rb", opener=_read_only_handle) as stream:
+            size = os.fstat(stream.fileno()).st_size
+            if size != expected_size:
+                raise JobFailure(
+                    "source_changed",
+                    f"The source file changed since it was imported ({size} bytes instead of "
+                    f"{expected_size}). Import it again.",
+                )
 
-    if size != expected_size:
-        raise JobFailure(
-            "source_changed",
-            f"The source file changed since it was imported ({size} bytes instead of "
-            f"{expected_size}). Import it again.",
-        )
-
-    digest = hashlib.sha256()
-    done = 0
-    try:
-        with path.open("rb") as file:
-            while block := file.read(_HASH_BLOCK):
+            digest = hashlib.sha256()
+            done = 0
+            while block := stream.read(_HASH_BLOCK):
                 token.raise_if_cancelled()
                 digest.update(block)
                 done += len(block)
                 progress(done / max(size, 1))
+
+            if done != size or digest.hexdigest() != expected_sha256:
+                raise JobFailure(
+                    "source_changed",
+                    "The source file's contents changed since it was imported. Import it again.",
+                    details=f"expected SHA-256 {expected_sha256}, read {digest.hexdigest()}",
+                )
+            stream.seek(0)
+            yield stream
     except OSError as error:
         raise JobFailure(
             "source_unreadable",
@@ -92,13 +108,6 @@ def verify_source(
             details=f"{type(error).__name__}: {error}",
             suggested_action="relocate_source",
         ) from error
-
-    if done != size or digest.hexdigest() != expected_sha256:
-        raise JobFailure(
-            "source_changed",
-            "The source file's contents changed since it was imported. Import it again.",
-            details=f"expected SHA-256 {expected_sha256}, read {digest.hexdigest()}",
-        )
 
 
 # --- MP3 completeness (spikes/normalized-stems) --------------------------------------------
@@ -155,7 +164,7 @@ def mpeg_layer3_frames(data: bytes) -> tuple[int, int]:
     return frames, samples_per_frame
 
 
-def check_mp3_complete(path: Path, decoded_frames: int) -> None:
+def check_mp3_complete(data: bytes, decoded_frames: int) -> None:
     """Rejects decodes that stop short of the stream's MPEG frames.
 
     libsndfile stops at its own length estimate; for VBR files without a Xing/Info header that
@@ -163,7 +172,7 @@ def check_mp3_complete(path: Path, decoded_frames: int) -> None:
     decode is at most frames * samples_per_frame and at least that minus three frames (Info
     frame, encoder and decoder delay, padding).
     """
-    frames, samples_per_frame = mpeg_layer3_frames(path.read_bytes())
+    frames, samples_per_frame = mpeg_layer3_frames(data)
     upper = frames * samples_per_frame
     if not upper or not upper - 3 * samples_per_frame <= decoded_frames <= upper:
         raise JobFailure(
@@ -184,10 +193,10 @@ def _unsupported(message: str, details: str | None = None) -> JobFailure:
     return JobFailure("source_unsupported", message, details=details)
 
 
-def inspect_source(path: Path) -> tuple[str, Any]:
+def inspect_source(stream: BinaryIO) -> tuple[str, Any]:
     """Validates the container, sample format, channel layout and rate; returns the container."""
     try:
-        info = sf.info(str(path))
+        info = sf.info(stream)
     except (sf.LibsndfileError, RuntimeError) as error:
         raise _unsupported(
             "This file is not a WAV or MP3 that SNDS can read. Convert it to WAV or MP3.",
@@ -222,15 +231,42 @@ def inspect_source(path: Path) -> tuple[str, Any]:
     return container, info
 
 
-def decode_source(path: Path, token: CancelToken, progress: Progress) -> DecodedSource:
+def _check_wav_size(stream: BinaryIO) -> None:
+    """libsndfile can silently clamp its frame count to the bytes that remain on disk."""
+    size = stream.seek(0, 2)
+    stream.seek(0)
+    header = stream.read(12)
+    order = "big" if header[:4] == b"RIFX" else "little"
+    riff_size = int.from_bytes(header[4:8], order)
+    rf64_data_size = None
+    while len(chunk := stream.read(8)) == 8:
+        length = int.from_bytes(chunk[4:], order)
+        start = stream.tell()
+        if chunk[:4] == b"ds64" and header[:4] == b"RF64" and length >= 28:
+            riff_size = int.from_bytes(stream.read(8), order)
+            rf64_data_size = int.from_bytes(stream.read(8), order)
+        if chunk[:4] == b"data":
+            if length == 0xFFFFFFFF and rf64_data_size is not None:
+                length = rf64_data_size
+            if start + length <= size and riff_size + 8 <= size:
+                return
+            break
+        stream.seek(start + length + length % 2)
+    raise JobFailure("decode_failed", "The WAV file is truncated or inconsistent.")
+
+
+def decode_source(stream: BinaryIO, token: CancelToken, progress: Progress) -> DecodedSource:
     """Decodes the whole file to float32 (frames, channels). Raises JobFailure on any problem."""
-    container, info = inspect_source(path)
+    container, info = inspect_source(stream)
+    if container == "wav":
+        _check_wav_size(stream)
+    stream.seek(0)
 
     blocks: list[np.ndarray] = []
     total = 0
     expected = max(int(info.frames), 1)
     try:
-        with sf.SoundFile(str(path)) as file:
+        with sf.SoundFile(stream) as file:
             while True:
                 token.raise_if_cancelled()
                 block = file.read(_READ_FRAMES, dtype="float32", always_2d=True)
@@ -263,7 +299,8 @@ def decode_source(path: Path, token: CancelToken, progress: Progress) -> Decoded
             details=f"decoded {total} frames; the header declares {info.frames}",
         )
     if container == "mp3":
-        check_mp3_complete(path, total)
+        stream.seek(0)
+        check_mp3_complete(stream.read(), total)
 
     audio = np.concatenate(blocks) if len(blocks) > 1 else blocks[0]
     del blocks

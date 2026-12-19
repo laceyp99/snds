@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -29,16 +30,16 @@ def test_duration_limit_is_inclusive(monkeypatch: pytest.MonkeyPatch, extra_fram
     monkeypatch.setattr(sf, "info", lambda _: info)
     if extra_frames:
         with pytest.raises(JobFailure, match="30 minutes"):
-            decode.inspect_source(Path("long.wav"))
+            decode.inspect_source(BytesIO())
     else:
-        assert decode.inspect_source(Path("boundary.wav"))[0] == "wav"
+        assert decode.inspect_source(BytesIO())[0] == "wav"
 
 
 @pytest.mark.parametrize("subtype", ["PCM_U8", "PCM_16", "PCM_24", "PCM_32", "FLOAT", "DOUBLE"])
 def test_supported_wav_sample_formats(tmp_path: Path, subtype: str) -> None:
     path = write_wav(tmp_path / "a.wav", 48_000, 1.0, 2, subtype)
 
-    decoded = decode.decode_source(path, CancelToken(), noop)
+    decoded = decode.decode_source(BytesIO(path.read_bytes()), CancelToken(), noop)
 
     assert decoded.container == "wav"
     assert (decoded.sample_rate, decoded.channels, decoded.frames) == (48_000, 2, 48_000)
@@ -50,7 +51,7 @@ def test_supported_wav_sample_formats(tmp_path: Path, subtype: str) -> None:
 def test_rate_limits_are_inclusive(tmp_path: Path, rate: int) -> None:
     path = write_wav(tmp_path / "a.wav", rate, 0.5, 1)
 
-    assert decode.decode_source(path, CancelToken(), noop).sample_rate == rate
+    assert decode.decode_source(BytesIO(path.read_bytes()), CancelToken(), noop).sample_rate == rate
 
 
 def test_rates_outside_the_supported_range_are_rejected(tmp_path: Path) -> None:
@@ -59,7 +60,7 @@ def test_rates_outside_the_supported_range_are_rejected(tmp_path: Path) -> None:
         sf.write(str(path), np.zeros((rate // 10, 1), dtype=np.float32), rate)
 
         with pytest.raises(JobFailure) as error:
-            decode.decode_source(path, CancelToken(), noop)
+            decode.decode_source(BytesIO(path.read_bytes()), CancelToken(), noop)
 
         assert error.value.code == "source_unsupported"
         assert "Hz" in error.value.message
@@ -68,7 +69,7 @@ def test_rates_outside_the_supported_range_are_rejected(tmp_path: Path) -> None:
 def test_mono_mp3(tmp_path: Path) -> None:
     path = write_mp3(tmp_path / "a.mp3", 44_100, 5.0, channels=1)
 
-    decoded = decode.decode_source(path, CancelToken(), noop)
+    decoded = decode.decode_source(BytesIO(path.read_bytes()), CancelToken(), noop)
 
     assert (decoded.container, decoded.channels) == ("mp3", 1)
     assert abs(decoded.frames - 5 * 44_100) < 3 * 1152
@@ -77,9 +78,14 @@ def test_mono_mp3(tmp_path: Path) -> None:
 def test_truncated_mp3_decode_is_rejected(tmp_path: Path) -> None:
     path = write_mp3(tmp_path / "a.mp3", 44_100, 5.0)
 
-    decode.check_mp3_complete(path, decode.decode_source(path, CancelToken(), noop).frames)
+    decode.check_mp3_complete(
+        path.read_bytes(),
+        decode.decode_source(BytesIO(path.read_bytes()), CancelToken(), noop).frames,
+    )
     with pytest.raises(JobFailure) as error:
-        decode.check_mp3_complete(path, 44_100)  # as if the decoder stopped after one second
+        decode.check_mp3_complete(
+            path.read_bytes(), 44_100
+        )  # as if the decoder stopped after one second
 
     assert error.value.code == "decode_failed"
 
@@ -88,16 +94,22 @@ def test_verify_source_reports_progress_and_polls_cancellation(tmp_path: Path) -
     path = write_wav(tmp_path / "a.wav", 44_100, 3.0)
     seen: list[float] = []
 
-    decode.verify_source(path, path.stat().st_size, sha256_of(path), CancelToken(), seen.append)
+    with decode.verified_source(
+        path, path.stat().st_size, sha256_of(path), CancelToken(), seen.append
+    ) as stream:
+        assert stream.read(4) == b"RIFF"
 
     assert seen[-1] == 1.0
 
     token = CancelToken()
     token.trigger("requested")
+    with (
+        pytest.raises(JobCancelled),
+        decode.verified_source(path, path.stat().st_size, sha256_of(path), token, noop),
+    ):
+        pytest.fail("A cancelled source was accepted")
     with pytest.raises(JobCancelled):
-        decode.verify_source(path, path.stat().st_size, sha256_of(path), token, noop)
-    with pytest.raises(JobCancelled):
-        decode.decode_source(path, token, noop)
+        decode.decode_source(BytesIO(path.read_bytes()), token, noop)
 
 
 def test_verify_source_failures(tmp_path: Path) -> None:
@@ -109,8 +121,8 @@ def test_verify_source_failures(tmp_path: Path) -> None:
         ((path, size, "0" * 64), "source_changed"),
         ((tmp_path / "gone.wav", size, digest), "source_unreadable"),
     ):
-        with pytest.raises(JobFailure) as error:
-            decode.verify_source(*args, CancelToken(), noop)
+        with pytest.raises(JobFailure) as error, decode.verified_source(*args, CancelToken(), noop):
+            pytest.fail("Invalid source was accepted")
         assert error.value.code == code
 
 
@@ -118,7 +130,32 @@ def test_the_source_is_never_modified(tmp_path: Path) -> None:
     path = write_wav(tmp_path / "a.wav", 44_100, 1.0)
     before = (path.stat().st_mtime_ns, sha256_of(path))
 
-    decode.verify_source(path, path.stat().st_size, before[1], CancelToken(), noop)
-    decode.decode_source(path, CancelToken(), noop)
+    with decode.verified_source(
+        path, path.stat().st_size, before[1], CancelToken(), noop
+    ) as stream:
+        decode.decode_source(stream, CancelToken(), noop)
 
     assert (path.stat().st_mtime_ns, sha256_of(path)) == before
+
+
+@pytest.mark.parametrize("container", ["WAV", "WAVEX", "RF64"])
+def test_truncated_wav_is_rejected_even_when_decoder_clamps_length(container: str) -> None:
+    stream = BytesIO()
+    sf.write(stream, np.zeros((8000, 2)), 8000, format=container, subtype="PCM_16")
+    stream.truncate(len(stream.getvalue()) - 400)
+    stream.seek(0)
+    assert sf.info(stream).frames == 7900
+    stream.seek(0)
+    with pytest.raises(JobFailure) as error:
+        decode.decode_source(stream, CancelToken(), noop)
+    assert error.value.code == "decode_failed"
+
+
+@pytest.mark.parametrize("chunk", [b"RIFF", b"data"])
+def test_wav_chunk_past_end_of_file(tmp_path: Path, chunk: bytes) -> None:
+    data = bytearray(write_wav(tmp_path / "a.wav", seconds=1).read_bytes())
+    start = data.index(chunk) + 4
+    data[start : start + 4] = (len(data) + 400).to_bytes(4, "little")
+    with pytest.raises(JobFailure) as error:
+        decode.decode_source(BytesIO(data), CancelToken(), noop)
+    assert error.value.code == "decode_failed"
