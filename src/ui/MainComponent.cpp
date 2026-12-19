@@ -115,6 +115,14 @@ MainComponent::MainComponent (WorkerLocation location,
             updateActionsAllowed();
         };
         playback->onChanged = [this] { transport.refresh(); };
+        playback->onOriginalRejected = [this] (const juce::String& key, const juce::String& reason)
+        {
+            if (session != nullptr && session->rejectOriginal (key, reason))
+            {
+                songPanel.setOriginalUnavailable (reason);
+                refreshSongCard();
+            }
+        };
         playback->deviceStatusChanged(); // the device may have started before this window
     }
 

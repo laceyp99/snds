@@ -244,21 +244,41 @@ private:
         beginTest ("PlaybackController: a same-size replacement original is refused with the reason");
         {
             Package package;
+            const auto moved = package.temp.child ("moved.wav");
+            expect (package.original.copyFileTo (moved));
             const auto originalSize = package.original.getSize();
             writeWav (package.original, 2, frames, [] (std::int64_t f, int c) { return 0.3f * noise (77, f, c); });
             expectEquals (package.original.getSize(), originalSize);
             Rig rig;
-            rig.controller.setSong (package.open());
+            CacheStore cache (package.cacheDir, package.jobsDir);
+            OriginalLocations originals (package.temp.child ("originals.json"));
+            expect (originals.remember (package.key, package.original));
+            SessionEnvironment environment;
+            environment.cache = &cache;
+            environment.originals = &originals;
+            environment.dispatcher = rig.queue.dispatcher();
+            SongSession session (environment);
+            session.onSongOpened = [&] (const OpenSong& song) { rig.controller.setSong (song); };
+            rig.controller.onOriginalRejected = [&] (const juce::String& key, const juce::String& reason)
+            { expect (session.rejectOriginal (key, reason)); };
+            session.openCached (package.key);
             expect (rig.pumpUntilState (PlaybackState::ready));
             const auto original = rig.controller.view().original;
             expect (original.kind == OriginalAvailability::Kind::unusable);
             expect (original.reason.contains ("does not match"), original.reason);
             expect (TransportBar::describeOriginal (original).contains ("does not match"));
+            expect (session.openSong() && ! session.openSong()->originalAvailable
+                    && session.openSong()->originalNote == original.reason);
             expect (! rig.engine.hasOriginal());
             rig.controller.setOriginalSelected (true);
             expect (! rig.controller.view().originalSelected);
             rig.controller.play();
             expect (rig.controller.view().state == PlaybackState::playing);
+
+            session.locateOriginal (moved);
+            expect (rig.queue.pumpUntil ([&] { return rig.controller.view().original.isAvailable(); }));
+            expect (session.openSong() && session.openSong()->originalFile == moved);
+            expect (rig.engine.hasOriginal());
         }
 
         beginTest ("PlaybackController: a small same-size edit is refused even when audio still aligns");

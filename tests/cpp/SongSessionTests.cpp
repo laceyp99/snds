@@ -371,6 +371,29 @@ private:
             expect (rig.cache.listPlayableEntries().empty());
         }
 
+        beginTest ("After a preparation timeout the same inputs can be retried, including on CPU after CUDA");
+        for (const bool cpu : { false, true })
+        {
+            Rig rig (*this, cpu ? "hang" : "hang-cuda");
+            rig.forceCpu = cpu;
+            rig.environment.prepareTimeoutMs = 2000;
+            rig.session = std::make_unique<SongSession> (rig.environment);
+            expect (rig.importAndPrepare (writeWav (workRoot.child ("music\\timeout.wav"), 280.0)));
+            const auto status = rig.session->status();
+            expectEquals (status.failureCode, juce::String ("timeout"));
+            expect (status.canRetry);
+            expect (status.canRetryOnCpu == ! cpu);
+            expect (status.guidance.contains ("CPU") == ! cpu);
+            rig.mode = "publish";
+            if (cpu)
+                rig.session->retry();
+            else
+                rig.session->retryOnCpu();
+
+            expect (rig.waitFor (State::idle));
+            expect (rig.session->openSong() && rig.session->openSong()->song().worker.device == "cpu");
+        }
+
         beginTest ("A worker that cannot be started points at the bootstrap script");
         {
             Rig rig (*this, "publish");

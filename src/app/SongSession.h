@@ -70,7 +70,7 @@ struct SessionStatus
 
     bool canCancel = false;
     bool canRetry = false;      // prepare again with the same inputs
-    bool canRetryOnCpu = false; // the worker suggested retry_cpu
+    bool canRetryOnCpu = false; // retry_cpu suggested by the worker, or a timeout off the CPU
 
     /** True in the status published when a song was just prepared by the worker (as opposed to
         opened from the library): the UI shows a ready notification. */
@@ -150,6 +150,9 @@ public:
 
     /** Opens a complete cache entry by key without a source file. */
     void openCached (const juce::String& key);
+
+    /** Playback rejected the original after the initial size check. Keep the stems open for Locate. */
+    bool rejectOriginal (const juce::String& key, const juce::String& reason);
 
     /** For the open song when its original is missing: accepts the file only if its size and
         SHA-256 are those of the original. */

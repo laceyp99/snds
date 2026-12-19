@@ -71,6 +71,7 @@ public:
 
     /** Locating needs the session to be idle. */
     void setLocateEnabled (bool enabled);
+    void setOriginalUnavailable (const juce::String& reason);
 
     //==========================================================================
     // Visuals.

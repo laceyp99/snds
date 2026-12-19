@@ -120,7 +120,6 @@ struct SongSession::Context
     Stage stage = Stage::decoding;
     int stageIndex = 1;
     juce::String device;
-    bool retryable = false; // a failed attempt can be repeated with the same inputs
     double startedMs = 0.0; // when the worker was started
 };
 
@@ -325,7 +324,6 @@ void SongSession::startPrepare (bool forceCpuOnce)
 {
     auto& ctx = *context;
     ctx.cancelRequested = false;
-    ctx.retryable = true;
     ctx.device = {};
 
     // The mark comes before the folder exists, so a cleanup pass can never see it unmarked.
@@ -361,6 +359,8 @@ void SongSession::startPrepare (bool forceCpuOnce)
     ctx.replacing = cached.isDirectory();
     request.cacheDir = ctx.replacing ? ctx.jobDir.getChildFile (ctx.key) : cached;
     request.forceCpu = forceCpuOnce || (env.forceCpu != nullptr && env.forceCpu());
+    if (request.forceCpu)
+        ctx.device = "cpu"; // the timeout can expire before the worker announces its device
     request.artwork = PrepareRequest::Artwork { artworkFile, ctx.artwork->originId() };
 
     auto options = WorkerProcess::makePrepareOptions (env.worker, request);
@@ -569,14 +569,20 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
             }
 
             releaseJob (true);
-            ctx.retryable = false;
 
             if (result.timedOut)
-                return fail ("Preparing " + ctx.songName + " took too long and was stopped.",
-                             "Nothing was saved.",
-                             "Try again, or retry on the CPU if the GPU may be stalling.",
-                             "timeout",
-                             result.stderrTail);
+            {
+                const bool canRetryOnCpu = ctx.device != "cpu";
+                fail ("Preparing " + ctx.songName + " took too long and was stopped.",
+                      "Nothing was saved.",
+                      canRetryOnCpu ? guidanceForCode ("timeout") : juce::String ("Try again."),
+                      "timeout",
+                      result.stderrTail);
+                auto status = currentStatus;
+                status.canRetry = true;
+                status.canRetryOnCpu = canRetryOnCpu;
+                return publish (std::move (status));
+            }
 
             return backToIdle ("Cancelled. Nothing was saved.", ctx.songName);
         }
@@ -748,6 +754,16 @@ void SongSession::openCached (const juce::String& key)
 }
 
 //==============================================================================
+bool SongSession::rejectOriginal (const juce::String& key, const juce::String& reason)
+{
+    if (! opened || opened->entry.key != key || ! opened->originalAvailable)
+        return false;
+
+    opened->originalAvailable = false;
+    opened->originalNote = reason;
+    return true;
+}
+
 void SongSession::locateOriginal (const juce::File& candidate)
 {
     if (currentStatus.isBusy() || ! opened.has_value() || opened->originalAvailable)
