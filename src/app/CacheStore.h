@@ -99,9 +99,11 @@ public:
         cache, or when files are locked; the message says what to do. */
     juce::Result deleteEntry (const juce::String& key);
 
-    /** Deletes an incompatible or corrupt entry so the song can be prepared again; refuses a
-        complete one. Succeeds if there is nothing to delete. */
-    juce::Result removeNonPlayableEntry (const juce::String& key);
+    /** At startup, restore packages interrupted between the two replacement renames. */
+    void recoverReplacements();
+
+    /** Validates jobs/<jobId>/<key> and swaps it into the cache, preserving a playable winner. */
+    juce::Result publishReplacement (const juce::String& jobId, const juce::String& key);
 
     /** Deletes every entry folder. The caller has confirmed with the user. Job folders are left
         alone. Returns the first problem, after trying all entries. */

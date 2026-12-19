@@ -76,13 +76,13 @@ importSong -> validate + read embedded art (AsyncTask) -> fingerprint (Fingerpri
   -> cache lookup
        playable        -> open it (no artwork question, no worker)
        incompatible /
-       corrupt         -> removeNonPlayableEntry, then continue
+       corrupt         -> keep the old package while preparing its replacement
   -> awaitingArtwork   (UI: Use this / Choose image... / Use default artwork)
   -> provideArtwork    -> mark job active, create jobs\<id>, write artwork, WorkerProcess prepare
        stage/progress events -> overall progress (separation is 80% of the weight)
-       result          -> verify the entry is playable, delete jobs\<id>, open
+       result          -> verify and publish any replacement, delete jobs\<id>, open
        cancelled/kill  -> delete jobs\<id>; a package published just before the cancel is opened
-       failure         -> message + guidance by code; cache_conflict removes the entry and offers
+       failure         -> message + guidance by code; cache_conflict preserves the entry and offers
                           "Try again"; retry_cpu offers "Retry on CPU"; jobs\<id> stays on
                           failures for diagnosis (worker-stderr.log), quarantine cleans audio
        crash/protocol  -> failure with stderr tail; jobs\<id> kept

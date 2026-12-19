@@ -270,6 +270,17 @@ private:
             stale.getChildFile ("song.json").replaceWithText ("{ not json");
             stale.getChildFile ("drums.wav").replaceWithText ("leftover");
 
+            second.session->importSong (other);
+            expect (second.waitFor (State::awaitingArtwork));
+            second.session->cancel();
+            expectEquals (stale.getChildFile ("drums.wav").loadFileAsString(), juce::String ("leftover"));
+
+            second.mode = "disk-full";
+            expect (second.importAndPrepare (other));
+            expect (second.session->status().state == State::failed);
+            expectEquals (stale.getChildFile ("drums.wav").loadFileAsString(), juce::String ("leftover"));
+
+            second.mode = "publish";
             expect (second.importAndPrepare (other));
             expect (second.session->openSong().has_value());
             expect (second.sawState (State::awaitingArtwork), "a replacement needs the artwork decision");
@@ -316,7 +327,7 @@ private:
                 expectEquals (rig.session->openSong()->song().worker.device, juce::String ("cpu"));
         }
 
-        beginTest ("cache_conflict removes the unusable entry and offers to prepare again");
+        beginTest ("cache_conflict preserves the unusable entry and offers to prepare again");
         {
             Rig rig (*this, "conflict");
             const auto wav = writeWav (workRoot.child ("music\\conflict.wav"), 350.0);
@@ -327,8 +338,7 @@ private:
             expect (status.state == State::failed);
             expectEquals (status.failureCode, juce::String ("cache_conflict"));
             expect (status.canRetry);
-            expect (status.headline.contains ("removed"), status.headline);
-            expect (! rig.cache.findEntry (key).has_value(), "the conflicting entry is gone");
+            expect (rig.cache.findEntry (key).has_value(), "the conflicting entry is preserved");
 
             rig.mode = "publish";
             rig.session->retry();

@@ -323,28 +323,44 @@ private:
             for (const char* badName : { "..", ".", "..\\precious", "../precious", "", "C:\\Windows", "a/b" })
             {
                 expect (store.deleteEntry (badName).failed(), badName);
-                expect (store.removeNonPlayableEntry (badName).wasOk(), badName);
+                expect (store.publishReplacement ("job", badName).failed(), badName);
             }
 
             expect (victim.getChildFile ("keep.txt").existsAsFile());
             expect (temp.child ("cache").isDirectory());
         }
 
-        beginTest ("A broken entry can be removed for re-preparation; a complete one is protected");
+        beginTest ("Only a verified replacement can displace a damaged song");
         {
             const test::ScopedTempDirectory temp;
             CacheStore store (temp.child ("cache"), temp.child ("jobs"));
-            const auto good = songWithSha ("51");
-            const auto bad = songWithSha ("52");
-            good.write (temp.child ("cache"));
-            bad.write (temp.child ("cache"), [] (juce::DynamicObject& d) { d.setProperty ("cacheSchema", 9); });
+            const auto song = songWithSha ("52");
+            const auto old =
+                song.write (temp.child ("cache"), [] (juce::DynamicObject& d) { d.setProperty ("cacheSchema", 9); });
+            const auto art = old.getChildFile ("custom.png");
+            art.replaceWithText ("personal artwork");
+            expect (store.publishReplacement ("job", song.key()).failed());
+            expectEquals (art.loadFileAsString(), juce::String ("personal artwork"));
 
-            expect (store.removeNonPlayableEntry (good.key()).failed());
-            expect (store.findEntry (good.key())->isPlayable());
+            const auto staged = song.write (temp.child ("jobs\\job"));
+            const auto backup = old.getSiblingFile (song.key() + ".previous");
+            backup.createDirectory();
+            expect (store.publishReplacement ("job", song.key()).failed());
+            expect (art.existsAsFile() && staged.isDirectory());
+            expect (backup.deleteFile());
+            expect (old.moveFileTo (backup));
+            CacheStore reopened (temp.child ("cache"), temp.child ("jobs"));
+            reopened.recoverReplacements();
+            expect (art.existsAsFile(), "restart recovered the previous song");
+            expect (reopened.publishReplacement ("job", song.key()).wasOk());
+            expect (reopened.findEntry (song.key())->isPlayable());
+            expect (! backup.exists() && ! staged.exists());
 
-            expect (store.removeNonPlayableEntry (bad.key()).wasOk());
-            expect (! store.findEntry (bad.key()).has_value());
-            expect (store.removeNonPlayableEntry (bad.key()).wasOk(), "nothing to remove is fine");
+            const auto winner = old.getChildFile ("keep.txt");
+            winner.replaceWithText ("another preparation won");
+            song.write (temp.child ("jobs\\job2"));
+            expect (store.publishReplacement ("job2", song.key()).wasOk());
+            expect (winner.existsAsFile());
         }
 
         beginTest ("Clear all removes every entry and leaves the jobs alone");

@@ -139,7 +139,7 @@ The **FX** key opens the **shared effects** panel:
 The **Reverb send** and **Delay send** in a stem's panel are different controls: they set how much
 of that one stem goes into the shared reverb or delay. The returns above set how loud the shared
 effect is in the mix, for every stem at once.
-- **Tempo**: 20 to 400 BPM in the display. Type a value and press Enter, use **×½** or **×2** for
+- **Tempo**: 20 to 400 BPM in the display. Type a value and press Enter, use **Ãƒâ€”Ã‚Â½** or **Ãƒâ€”2** for
   half or double time, or **Detected** to go back to the detected tempo (it is greyed out while the
   tempo is already the detected one). A note under it says where the tempo came from ("Detected from
   the song", "Set by you (detected: 120)", or "Not detected: using 120 BPM until you set one"). The
@@ -199,7 +199,10 @@ touching the cache.
 
 Prepared songs reopen without running separation again. Source identity and alignment checks
 run in the background; their time depends on the original's size and storage speed. Songs live in
-`%LOCALAPPDATA%\snds\cache`. Nothing is removed unless you remove it.
+`%LOCALAPPDATA%\snds\cache`. If you reimport a damaged or incompatible song, SNDS keeps
+the old package until the replacement passes validation. Cancelling or failing preparation
+leaves the previous package in place. After a successful swap, the new song uses the
+artwork you just chose and the newly detected tempo. Previous BPM edits are lost.
 
 **Song cache...** lists every folder in the cache: playable songs (length, size, prepared date),
 entries made by another SNDS version, and damaged ones, each with the reason. The summary shows

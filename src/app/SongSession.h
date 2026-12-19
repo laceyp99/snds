@@ -110,8 +110,8 @@ struct SessionEnvironment
         -> else: ask for the artwork decision -> provideArtwork -> `prepare` in the worker
            (stages, progress, Cancel) -> open the published package
 
-    A non-playable entry in the way (incompatible, corrupt) is removed through the CacheStore
-    before preparing; a cache_conflict from the worker removes it and offers to try again.
+    A non-playable entry stays in place until the replacement verifies. A cache conflict
+    offers a retry without deleting the conflicting folder.
     Opening a package never needs the original: when it is missing the song opens with
     originalAvailable false, and locateOriginal accepts only a file with the same fingerprint.
 
@@ -191,7 +191,6 @@ private:
                     std::optional<std::pair<double, juce::String>> preparedNow = std::nullopt);
     void locateFinished (const FingerprintResult& result, const juce::File& candidate);
     void releaseJob (bool deleteFolder);
-    juce::Result removeNonPlayableEntry (const juce::String& key);
 
     SessionEnvironment env;
     SessionStatus currentStatus;

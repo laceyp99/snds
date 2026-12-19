@@ -44,14 +44,6 @@ FailureText describeFailureCode (const FailureEvent& failure)
 } // namespace
 
 //==============================================================================
-juce::Result SongSession::removeNonPlayableEntry (const juce::String& key)
-{
-    if (env.beforeCacheRemoval != nullptr)
-        env.beforeCacheRemoval (key);
-
-    return env.cache->removeNonPlayableEntry (key);
-}
-
 juce::String stageDisplayName (Stage stage)
 {
     switch (stage)
@@ -123,6 +115,7 @@ struct SongSession::Context
 
     juce::String jobId;
     juce::File jobDir;
+    bool replacing = false;
     bool cancelRequested = false;
     Stage stage = Stage::decoding;
     int stageIndex = 1;
@@ -306,14 +299,7 @@ void SongSession::fingerprintFinished (const FingerprintResult& result)
             return;
         }
 
-        logInfo ("Replacing the " + SongLoadResult::statusName (existing->status) + " cache entry " + context->key
-                 + ": " + existing->reason);
-
-        if (const auto removed = removeNonPlayableEntry (context->key); removed.failed())
-            return fail ("An unusable earlier copy of this song is in the way.",
-                         removed.getErrorMessage(),
-                         "Close any program using SNDS files, then try again.",
-                         "cache_remove_failed");
+        logInfo ("Keeping the previous package until its replacement verifies: " + context->key);
     }
 
     SessionStatus status;
@@ -371,7 +357,9 @@ void SongSession::startPrepare (bool forceCpuOnce)
     request.sourceSizeBytes = ctx.fingerprint.sizeBytes;
     request.sourceSha256 = ctx.fingerprint.sha256;
     request.jobDir = ctx.jobDir;
-    request.cacheDir = env.paths.cacheDirectory().getChildFile (ctx.key);
+    const auto cached = env.paths.cacheDirectory().getChildFile (ctx.key);
+    ctx.replacing = cached.isDirectory();
+    request.cacheDir = ctx.replacing ? ctx.jobDir.getChildFile (ctx.key) : cached;
     request.forceCpu = forceCpuOnce || (env.forceCpu != nullptr && env.forceCpu());
     request.artwork = PrepareRequest::Artwork { artworkFile, ctx.artwork->originId() };
 
@@ -534,6 +522,21 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
     {
         case JobOutcome::succeeded:
         {
+            if (ctx.replacing)
+            {
+                if (env.beforeCacheRemoval != nullptr)
+                    env.beforeCacheRemoval (key);
+
+                if (const auto swap = env.cache->publishReplacement (ctx.jobId, key); swap.failed())
+                {
+                    releaseJob (true);
+                    return fail ("The replacement song could not be saved.",
+                                 swap.getErrorMessage(),
+                                 "Close programs using the cache and import the song again.",
+                                 "cache_remove_failed");
+                }
+            }
+
             const auto entry = env.cache->findEntry (key);
 
             if (! entry || ! entry->isPlayable())
@@ -558,16 +561,11 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
         case JobOutcome::killed:
         {
             // A cancel that arrived after the package was published still leaves a valid song.
-            if (const auto entry = env.cache->findEntry (key))
+            if (const auto entry = env.cache->findEntry (key); entry && entry->isPlayable())
             {
-                if (entry->isPlayable())
-                {
-                    releaseJob (true);
-                    openEntry (*entry, ctx.source);
-                    return;
-                }
-
-                removeNonPlayableEntry (key);
+                releaseJob (true);
+                openEntry (*entry, ctx.source);
+                return;
             }
 
             releaseJob (true);
@@ -605,8 +603,6 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
     if (const auto entry = env.cache->findEntry (key); entry && entry->isPlayable())
         return openEntry (*entry, ctx.source);
 
-    removeNonPlayableEntry (key);
-
     const auto what = result.protocolError.isNotEmpty()
                         ? result.protocolError
                         : "The worker stopped unexpectedly (" + describe (result.outcome) + ", exit code "
@@ -639,15 +635,8 @@ void SongSession::handleFailureEvent (const FailureEvent& failure)
         if (entry && entry->isPlayable())
             return openEntry (*entry, ctx.source); // another copy became valid in the meantime
 
-        if (const auto removed = removeNonPlayableEntry (key); removed.failed())
-        {
-            text.guidance = removed.getErrorMessage();
-        }
-        else
-        {
-            text.headline = "An earlier, unusable copy of " + ctx.songName + " was in the way and has been removed.";
-            text.guidance = "Press Try again to prepare the song.";
-        }
+        text.headline = "An earlier copy of " + ctx.songName + " is in the cache.";
+        text.guidance = "Press Try again to prepare a replacement.";
     }
 
     fail (text.headline, failure.message, text.guidance, failure.code, failure.details);

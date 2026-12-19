@@ -158,7 +158,7 @@ whether repeating the same request could succeed; `suggestedAction` is a hint, o
 | `bpm_failed` | Reserved and never emitted: a BPM problem of any kind (including a missing or damaged BPM checkpoint) does not fail the job; it sets `bpm.error` in `song.json` (section 5) | no |
 | `validation_failed` | Output failed the stem contract | no |
 | `finalize_failed` | Could not write or publish the package. `retryable: true, suggestedAction: "retry"` when the final rename keeps failing (a scanner holding the folder) | no |
-| `cache_conflict` | `cacheDir` already exists and is not a valid, compatible package for this source (corrupt, incompatible, or describing another source). Nothing was changed; the app quarantines or deletes the entry and prepares again. `details` names the folder and the reason | no |
+| `cache_conflict` | `cacheDir` already exists and is not a valid, compatible package for this source (corrupt, incompatible, or describing another source). The app keeps the entry and offers to prepare a replacement. `details` names the folder and the reason | no |
 | `disk_full` | No space left | `free_disk_space` |
 | `internal_error` | Unexpected exception (traceback on stderr) | no |
 
@@ -384,11 +384,19 @@ Implementation: `worker/src/snds_worker/finalize.py`.
      recomputed from `song.json`, model and protocol compatible, every file present), the
      worker discards its own package and reports the existing folder as the `result` (the
      summary describes the existing package; the existing folder is not modified);
-   - otherwise the worker fails with `cache_conflict` and changes nothing. The app deletes or
-     quarantines the entry and prepares again. (`finalize_failed` is reserved for I/O
+   - otherwise the worker fails with `cache_conflict` and changes nothing. The app keeps the
+     entry and offers to prepare a replacement. (`finalize_failed` is reserved for I/O
      problems.)
 4. Only then does it write `result`. A cancel request after the rename cannot undo it: the job
    ends with `result` (section 3.3 rule 7).
+
+For a replacement, the worker publishes to `jobs\<jobId>\<key>` first.
+The app validates that package before touching the previous one. If the cache now holds a
+playable entry, the app uses it and discards the staged copy. Otherwise it renames the old
+folder to `<key>.previous`, moves the verified package into place, and deletes the backup.
+If publishing fails, the app restores the old folder. On startup it also restores a backup
+when the destination is missing. A surviving backup beside a published song remains available
+in the cache for manual cleanup.
 
 A crash before step 3 leaves only `jobs\<jobId>\`; a cache directory without a valid
 `song.json` with `status: "complete"` and a matching schema is never playable. The app quarantines

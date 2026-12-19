@@ -133,6 +133,7 @@ MainComponent::MainComponent (WorkerLocation location,
     if (paths.has_value())
     {
         cache = std::make_unique<CacheStore> (*paths);
+        cache->recoverReplacements();
         originals = std::make_unique<OriginalLocations> (paths->home.getChildFile ("originals.json"));
 
         SessionEnvironment environment;
