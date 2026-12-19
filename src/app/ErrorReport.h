@@ -68,7 +68,7 @@ struct ErrorReport
     bool hasDetails() const noexcept { return details.isNotEmpty(); }
     bool hasAction (RecoveryKind kind) const noexcept;
 
-    /** The whole report as plain text, for logs and the diagnostics bundle. */
+    /** The whole report as plain text, for local logs. */
     juce::String toText() const;
 
     static juce::String areaName (FailureArea area);

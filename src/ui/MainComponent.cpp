@@ -477,7 +477,7 @@ DiagnosticsInput MainComponent::gatherDiagnosticsInput() const
     {
         input.forceCpu = settings->getForceCpu();
         input.customAudioDevice = settings->getAudioDeviceState().isNotEmpty();
-        input.recents = settings->getRecentSongs();
+        input.recentSongCount = settings->getRecentSongs().size();
     }
 
     if (audio != nullptr)

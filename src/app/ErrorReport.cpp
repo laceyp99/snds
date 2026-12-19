@@ -348,7 +348,7 @@ std::optional<ErrorReport> reportFromSession (const SessionStatus& status)
         for (const auto kind : entry->extraActions)
             addAction (report, kind);
 
-    // Where the logs would help, a diagnostics zip helps more: it holds them with the context.
+    // Offer environment details alongside the option to inspect local logs.
     if (report.hasAction (RecoveryKind::openLogs))
         addAction (report, RecoveryKind::exportDiagnostics);
 
