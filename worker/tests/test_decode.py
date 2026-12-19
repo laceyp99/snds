@@ -151,10 +151,20 @@ def test_truncated_wav_is_rejected_even_when_decoder_clamps_length(container: st
     assert error.value.code == "decode_failed"
 
 
-@pytest.mark.parametrize("chunk", [b"RIFF", b"data"])
-def test_wav_chunk_past_end_of_file(tmp_path: Path, chunk: bytes) -> None:
+@pytest.mark.parametrize("streamed", [False, True])
+def test_complete_wav_with_imprecise_header(tmp_path: Path, streamed: bool) -> None:
     data = bytearray(write_wav(tmp_path / "a.wav", seconds=1).read_bytes())
-    start = data.index(chunk) + 4
+    if streamed:
+        start = data.index(b"data") + 4
+        data[4:8] = data[start : start + 4] = b"\xff" * 4
+    else:
+        data[4:8] = len(data).to_bytes(4, "little")
+    assert decode.decode_source(BytesIO(data), CancelToken(), noop).frames == 44_100
+
+
+def test_wav_data_past_end_of_file(tmp_path: Path) -> None:
+    data = bytearray(write_wav(tmp_path / "a.wav", seconds=1).read_bytes())
+    start = data.index(b"data") + 4
     data[start : start + 4] = (len(data) + 400).to_bytes(4, "little")
     with pytest.raises(JobFailure) as error:
         decode.decode_source(BytesIO(data), CancelToken(), noop)

@@ -237,18 +237,19 @@ def _check_wav_size(stream: BinaryIO) -> None:
     stream.seek(0)
     header = stream.read(12)
     order = "big" if header[:4] == b"RIFX" else "little"
-    riff_size = int.from_bytes(header[4:8], order)
     rf64_data_size = None
     while len(chunk := stream.read(8)) == 8:
         length = int.from_bytes(chunk[4:], order)
         start = stream.tell()
         if chunk[:4] == b"ds64" and header[:4] == b"RF64" and length >= 28:
-            riff_size = int.from_bytes(stream.read(8), order)
+            stream.seek(start + 8)  # Skip the container size. Only the audio length matters.
             rf64_data_size = int.from_bytes(stream.read(8), order)
         if chunk[:4] == b"data":
-            if length == 0xFFFFFFFF and rf64_data_size is not None:
+            if length == 0xFFFFFFFF:
+                if rf64_data_size is None:
+                    return  # Streamed WAVs can leave the audio length unknown.
                 length = rf64_data_size
-            if start + length <= size and riff_size + 8 <= size:
+            if start + length <= size:
                 return
             break
         stream.seek(start + length + length % 2)

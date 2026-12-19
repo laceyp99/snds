@@ -219,7 +219,7 @@ Implementation: `worker/src/snds_worker/{prepare,pipeline,decode,separation,norm
   stereo, 8 kHz to 192 kHz, and at most 30 minutes. Format detection uses the content.
   Any other container, WAV sample format, channel count, or rate
   is `source_unsupported` with an actionable message; unreadable or inconsistent audio (NaN or
-  infinite samples, no frames, WAV container or data lengths beyond the file, an MP3 whose
+  infinite samples, no frames, a known WAV audio length beyond the file, an MP3 whose
   decode is shorter than its MPEG frame count) is `decode_failed`. The source file is only ever opened for reading.
 - **`separating`.** Loads the pinned htdemucs checkpoint from `SNDS_HOME\models\htdemucs`
   after verifying its size and SHA-256 (`model_missing` + `fetch_model` otherwise; nothing is
