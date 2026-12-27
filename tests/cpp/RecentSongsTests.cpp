@@ -11,6 +11,9 @@
 #include "ui/ImportPanel.h"
 #include "ui/RecentList.h"
 
+#include <algorithm>
+#include <atomic>
+
 namespace snds
 {
 namespace
@@ -49,7 +52,13 @@ public:
         testList();
         testSettings();
         testRows();
+        testPlayableEntries();
+        testDeadServer();
+        testRefreshesWhileHanging();
+        testStaleAnswers();
+        testDestroyedWhileHanging();
         testPanel();
+        testPanelKeepsItsPlace();
         testPanelHeight();
     }
 
@@ -134,15 +143,19 @@ private:
         here.replaceWithText ("x");
         const auto gone = temp.child ("moved/gone.wav");
 
-        const std::vector<RecentSong> recents { { first.key(), "a.wav", "" },
-                                                { second.key(), "b.wav", "" },
-                                                { "never-prepared-1", "c.wav", "" },
-                                                { "never-prepared-2", "d.wav", "" } };
-        const auto rows = buildRecentItems (recents, { here, gone, here, gone }, cache.listPlayableEntries());
+        const std::vector<RecentSong> recents {
+            { first.key(), "a.wav", "" },        { second.key(), "b.wav", "" }, { "never-prepared-1", "c.wav", "" },
+            { "never-prepared-2", "d.wav", "" }, { first.key(), "a.wav", "" },  { "never-prepared-3", "e.wav", "" },
+            { "never-prepared-4", "f.wav", "" }
+        };
+        const auto rows = buildRecentItems (
+            recents,
+            { { here, true }, { gone, false }, { here, true }, { gone, false }, { gone, {} }, { gone, {} }, {} },
+            findPlayableEntries (cache, recents));
 
-        expectEquals (static_cast<int> (rows.size()), 4);
+        expectEquals (static_cast<int> (rows.size()), 7);
 
-        if (rows.size() != 4)
+        if (rows.size() != 7)
             return;
 
         expect (rows[0].state == LibraryItem::State::ready, "prepared, original found");
@@ -156,8 +169,230 @@ private:
         expectEquals (rows[2].sourcePath, here.getFullPathName());
         expectEquals (rows[3].title, juce::String ("d.wav"));
 
+        // Nobody has answered for these originals yet: say only what is certain.
+        expect (rows[4].opensFromCache() && ! rows[4].canLocate(), "prepared: opens whatever its original is doing");
+        expectEquals (rows[4].subtitle, rows[0].subtitle);
+        expect (rows[5].state == LibraryItem::State::checking && ! rows[5].canOpen() && ! rows[5].canLocate());
+        expect (rows[5].subtitle.contains ("Looking for the original"), rows[5].subtitle);
+        expect (rows[6].state == LibraryItem::State::missing, "no known place: nothing to wait for");
+
         // Sizes read as a person writes them ("8 KB"), never with every digit of the division.
         expect (rows[0].subtitle.endsWith (" KB") && ! rows[0].subtitle.contains ("."), rows[0].subtitle);
+    }
+
+    void testPlayableEntries()
+    {
+        beginTest ("RecentSongs: looking up only the recent songs finds what listing the whole cache finds");
+        const ScopedTempDirectory temp;
+        CacheStore cache (DataPaths { temp.child ("home") });
+        std::vector<RecentSong> recents { { "absent", "absent.wav", "" } };
+        std::vector<RecentOriginal> originals (5);
+
+        for (const auto* pair : { "ab", "cd", "ef", "12" })
+        {
+            SongFixture fixture;
+            fixture.sha256 = juce::String::repeatedString (pair, 32);
+            const juce::String kind (pair);
+            const auto package = fixture.write (cache.cacheDirectory(),
+                                                [&] (juce::DynamicObject& d)
+                                                {
+                                                    if (kind == "cd")
+                                                        d.setProperty ("cacheSchema", 2); // incompatible
+                                                });
+
+            if (kind == "ef")
+                package.getChildFile ("vocals.wav").deleteFile(); // corrupt
+
+            recents.push_back ({ fixture.key(), kind + ".wav", "" });
+        }
+
+        SongFixture other; // in the cache, not in the list
+        other.sha256 = juce::String::repeatedString ("34", 32);
+        other.write (cache.cacheDirectory());
+
+        const auto found = findPlayableEntries (cache, recents);
+        const auto rows = buildRecentItems (recents, originals, found);
+        const auto expected = buildRecentItems (recents, originals, cache.listPlayableEntries());
+        expectEquals (static_cast<int> (found.size()), 2);
+        expect (rows.size() == 5 && expected.size() == 5);
+
+        for (size_t i = 0; i < rows.size() && i < expected.size(); ++i)
+            expect (rows[i].state == expected[i].state && rows[i].title == expected[i].title
+                    && rows[i].subtitle == expected[i].subtitle);
+    }
+
+    /** A RecentLibrary with a prepared song and originals on made-up servers. Every original on
+        \\\\dead... hangs until dead.release(), then is not there; the others are real files. */
+    struct LibraryRig
+    {
+        LibraryRig()
+        {
+            prepared.write (DataPaths { temp.child ("home") }.cacheDirectory());
+            here.replaceWithText ("x");
+            library = std::make_unique<RecentLibrary> (
+                DataPaths { temp.child ("home") },
+                [this] (std::vector<LibraryItem> items)
+                {
+                    rows = std::move (items);
+                    ++deliveries;
+                },
+                queue.dispatcher(),
+                [held = dead.function(), counts = counts] (const juce::File& file)
+                {
+                    if (! file.getFullPathName().startsWith ("\\\\dead"))
+                        return file.existsAsFile();
+
+                    ++counts->asked;
+                    ++counts->running;
+                    held ({});
+                    --counts->running;
+                    return false;
+                });
+        }
+
+        static juce::File onServer (const juce::String& server) { return juce::File ("\\\\" + server + "\\x\\y.wav"); }
+
+        /** Rows for these songs, all given as { key, original }. */
+        void refresh (const std::vector<std::pair<juce::String, juce::File>>& songs)
+        {
+            std::vector<RecentSong> recents;
+            std::vector<juce::File> originals;
+
+            for (const auto& [key, original] : songs)
+            {
+                recents.push_back ({ key, key + ".wav", original.getFullPathName() });
+                originals.push_back (original);
+            }
+
+            library->refresh (std::move (recents), std::move (originals));
+        }
+
+        LibraryItem::State state (size_t row) const { return rows.at (row).state; }
+
+        struct Counts
+        {
+            std::atomic<int> asked { 0 }, running { 0 };
+        };
+
+        ScopedTempDirectory temp;
+        SongFixture prepared;
+        const juce::File here { temp.child ("here.wav") }, gone { temp.child ("gone.wav") };
+        DispatchQueue queue;
+        HeldLookup dead;
+        std::shared_ptr<Counts> counts { std::make_shared<Counts>() };
+        std::vector<LibraryItem> rows;
+        int deliveries = 0;
+        std::unique_ptr<RecentLibrary> library;
+    };
+
+    void testDeadServer()
+    {
+        beginTest ("RecentSongs: a server that does not answer holds back only the state of its own songs");
+        using State = LibraryItem::State;
+        LibraryRig rig;
+        const auto key = rig.prepared.key();
+        rig.refresh ({ { key, rig.onServer ("dead") },
+                       { "new-1", rig.onServer ("dead") },
+                       { "new-2", rig.here },
+                       { "new-3", rig.gone },
+                       { "new-4", rig.onServer ("dead-too") } });
+
+        expect (rig.queue.pumpUntil ([&] { return rig.rows.size() == 5 && rig.state (3) == State::missing; }));
+
+        if (rig.rows.size() != 5)
+            return;
+
+        expect (rig.state (0) == State::ready && ! rig.rows[0].subtitle.contains ("not found"));
+        expect (rig.state (1) == State::checking && rig.state (4) == State::checking);
+        expect (rig.state (2) == State::needsPreparing, "a disk that answers is not held back");
+
+        // The prepared song opens now, from the list a person sees.
+        ImportPanel panel;
+        panel.setSize (900, 600);
+        panel.setLibrary (rig.rows);
+        juce::String opened;
+        panel.onOpenItem = [&] (const LibraryItem& item) { opened = item.key; };
+        auto* list = findList (panel);
+        list->getListBoxModel()->returnKeyPressed (1);
+        expect (opened.isEmpty(), "nothing to open yet");
+        list->getListBoxModel()->returnKeyPressed (0);
+        expectEquals (opened, key);
+        expectEquals (rig.counts->running.load(), 2);
+
+        rig.dead.release();
+        expect (
+            rig.queue.pumpUntil ([&] { return rig.state (1) == State::missing && rig.state (4) == State::missing; }));
+        expect (rig.state (0) == State::originalMoved && rig.rows[0].subtitle.contains ("original not found"));
+        expect (rig.state (2) == State::needsPreparing && rig.state (3) == State::missing);
+    }
+
+    void testRefreshesWhileHanging()
+    {
+        beginTest ("RecentSongs: refreshing again and again while servers hang starts no more checks");
+        LibraryRig rig;
+        std::vector<std::pair<juce::String, juce::File>> songs { { "local", rig.here } };
+
+        for (int i = 0; i < 30; ++i)
+            songs.push_back ({ "new-" + juce::String (i), rig.onServer ("dead-" + juce::String (i)) });
+
+        for (int i = 0; i < 25; ++i)
+        {
+            const auto before = rig.deliveries;
+            rig.refresh (songs);
+            expect (rig.queue.pumpUntil ([&] { return rig.deliveries > before; }), "the rows do not wait");
+        }
+
+        const auto limit = static_cast<int> (recent::maxEntries);
+        expect (rig.counts->asked <= limit && rig.counts->running <= limit, juce::String (rig.counts->asked.load()));
+
+        rig.dead.release();
+        const auto unknown = [] (const LibraryItem& item) { return item.state == LibraryItem::State::checking; };
+        expect (rig.queue.pumpUntil ([&] { return std::none_of (rig.rows.begin(), rig.rows.end(), unknown); }),
+                "the servers over the limit get their turn");
+        expect (rig.counts->asked <= 30 + limit, "the 25 refreshes add one more check per server, not 25");
+    }
+
+    void testStaleAnswers()
+    {
+        beginTest ("RecentSongs: a late answer about a removed song or an old place changes nothing");
+        using State = LibraryItem::State;
+        LibraryRig rig;
+        const auto key = rig.prepared.key();
+        rig.refresh ({ { key, rig.onServer ("dead") }, { "removed", rig.onServer ("dead-too") } });
+        expect (rig.queue.pumpUntil ([&] { return rig.rows.size() == 2; }));
+
+        rig.refresh ({ { key, rig.here } }); // located, and the other one removed
+        expect (rig.queue.pumpUntil ([&] { return rig.rows.size() == 1; }));
+        rig.queue.pumpUntil ([] { return false; }, 100); // let the disk of the new place answer
+        const auto deliveries = rig.deliveries;
+        rig.dead.release();
+        expect (rig.queue.pumpUntil ([&] { return rig.counts->running == 0; }));
+        rig.queue.pumpUntil ([] { return false; }, 100);
+        expect (rig.rows.size() == 1 && rig.state (0) == State::ready);
+        expectEquals (rig.rows[0].sourcePath, rig.here.getFullPathName());
+        expectEquals (rig.deliveries, deliveries);
+
+        rig.here.deleteFile();
+        rig.refresh ({ { key, rig.here } });
+        expect (rig.queue.pumpUntil ([&] { return rig.state (0) == State::originalMoved; }), "asked again each time");
+    }
+
+    void testDestroyedWhileHanging()
+    {
+        beginTest ("RecentSongs: closing while a server hangs is immediate, and nothing is delivered afterwards");
+        LibraryRig rig;
+        rig.refresh ({ { rig.prepared.key(), rig.onServer ("dead") } });
+        expect (rig.queue.pumpUntil ([&] { return rig.rows.size() == 1; }));
+        const auto deliveries = rig.deliveries;
+
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        rig.library.reset();
+        expect (juce::Time::getMillisecondCounterHiRes() - start < 500.0, "does not wait for the check");
+
+        rig.dead.release();
+        expect (rig.queue.pumpUntil ([&] { return rig.counts->running == 0; }));
+        rig.queue.pumpUntil ([] { return false; }, 50);
+        expectEquals (rig.deliveries, deliveries);
     }
 
     void testPanel()
@@ -206,6 +441,33 @@ private:
         // The list is rebuilt after each open; the same song stays selected.
         panel.setLibrary ({ ready, moved });
         expect (list->getSelectedRow() == 1, "selection follows the song, not the row number");
+    }
+
+    void testPanelKeepsItsPlace()
+    {
+        beginTest ("RecentSongs: a state that is filled in keeps the selection and scroll position, and is read out");
+        ImportPanel panel;
+        panel.setSize (900, 300);
+        std::vector<LibraryItem> songs;
+
+        for (int i = 0; i < 20; ++i)
+            songs.push_back ({ "k" + juce::String (i), "song", "Looking", "C:\\a.wav", LibraryItem::State::checking });
+
+        panel.setLibrary (songs);
+        auto* list = findList (panel);
+        auto* locate = findButton (panel, "Locate...");
+        list->selectRow (12);
+        list->setVerticalPosition (0.5);
+        const auto position = list->getVerticalPosition();
+        expect (position > 0.0 && ! locate->isEnabled());
+
+        songs[12].state = LibraryItem::State::missing;
+        songs[12].subtitle = "Gone";
+        panel.setLibrary (songs);
+        expectEquals (list->getSelectedRow(), 12);
+        expectEquals (list->getVerticalPosition(), position);
+        expect (locate->isEnabled(), "the buttons follow the new state");
+        expectEquals (list->getListBoxModel()->getNameForRow (12), juce::String ("song, Gone"));
     }
 
     void testPanelHeight()

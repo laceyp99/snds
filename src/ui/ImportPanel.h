@@ -18,8 +18,9 @@ struct LibraryItem
 {
     enum class State
     {
-        ready,          // prepared, original found
+        ready,          // prepared, original found (or not known yet: it opens either way)
         originalMoved,  // prepared, original not at its last known place: opens, Locate re-links
+        checking,       // no valid prepared copy, not known yet if the original exists: only Remove
         needsPreparing, // no valid prepared copy, but the original exists: opening prepares it
         missing         // no valid prepared copy and no original: Locate or Remove
     };
@@ -31,7 +32,7 @@ struct LibraryItem
     State state = State::ready;
 
     bool opensFromCache() const noexcept { return state == State::ready || state == State::originalMoved; }
-    bool canOpen() const noexcept { return state != State::missing; }
+    bool canOpen() const noexcept { return state != State::missing && state != State::checking; }
     bool canLocate() const noexcept { return state == State::originalMoved || state == State::missing; }
 };
 
@@ -46,6 +47,9 @@ public:
     ~ImportPanel() override;
 
     void setStatus (const SessionStatus& status);
+
+    /** Keeps the selected song selected. When the same songs come again (a state was filled in), focus and
+        scroll position stay too. */
     void setLibrary (std::vector<LibraryItem> items);
 
     /** Importing needs a ready worker and no running operation. */

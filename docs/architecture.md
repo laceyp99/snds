@@ -540,7 +540,17 @@ tier names and `rendering::causeName` text, which shows a dismissable notice and
 - `settings.json` holds up to 20 references under `recentSongs`: cache key, title, and the last place the original was seen. No mix, playhead or playback state is stored. Entries whose key is not a plain folder name are dropped on load.
 - `MainComponent` records a song every time one opens (library, import, or locate), newest first. When an open cannot find the original, the earlier path is kept.
 - Each row's state comes from two facts: a playable cache entry for its key, and an original file that exists. A playable entry always wins, so a prepared song opens from the cache whether or not its original moved (`ready`, `originalMoved`). Only a song with no usable entry is prepared again (`needsPreparing`), and only if its original exists; otherwise the row is `missing` and offers Locate or Remove.
-- The rows are built on an `AbandonableTask`, because looking for the originals can hang on a network share. Closing the window does not wait for it, but the list appears only when every original has answered.
+- `RecentLibrary` (`ui/RecentList`) delivers the rows as soon as the cache has been read, looking up only the listed songs. It asks whether the originals exist in the background and delivers the rows again when an answer changes them:
+
+  ```text
+  refresh -> one check per disk or server (AbandonableTask) + read the cache entries
+     cache read -> wait at most 20 ms for the new checks (a normal disk has answered) -> show the rows
+     a check ends later -> fill in the rows of that disk; a dead server delays only its own songs
+  ```
+
+- Until its original has been answered for, a prepared song is `ready` without a note, because it opens either way. A song with no usable entry is `checking`: neither Open nor Locate is offered, only Remove. An answer from the last check stays on show while the next one runs.
+- There is at most one running check per disk or server and 20 in all. A refresh during a check asks that disk once more when it ends, however many refreshes there were. Answers are matched by path, and an answer about a song that was removed or located elsewhere is dropped. Closing the window waits for none of this.
+- When the same songs come again with new states, `ImportPanel::setLibrary` leaves the selection, focus and scroll position alone. A screen reader reads the same title and text as the row shows.
 - Locate on a prepared song opens it and lets `SongSession::locateOriginal` check the file's size and SHA-256; on an unprepared song it imports the chosen file. Remove only forgets the reference; it never touches the cache (cache management is a separate screen).
 - The list shows recents only. Songs prepared before this feature appear again once they are opened or imported (an import of a prepared file is a cache hit, not a new preparation).
 
