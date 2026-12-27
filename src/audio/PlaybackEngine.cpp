@@ -253,7 +253,10 @@ struct PlaybackEngine::Session
 
         float* mixed[2] = { mixBuffer[0].data(), mixBuffer[1].data() };
         mix->process (inputs, mixed, count);
-        applyReference (mixed, count);
+
+        if (! applyReference (mixed, count))
+            return Pull::seekRaced;
+
         applyLoopSeamDip (mixed, count);
         resampler.push (mixed, count);
         readPosition += count;
@@ -263,16 +266,17 @@ struct PlaybackEngine::Session
 
     /** Original / Stem Mix: the original is read in lockstep with the stems (so a switch is
         instant and always aligned); this picks or crossfades. The two weights sum to 1 (raised
-        cosine), so correlated, aligned signals cannot add up to a louder one. */
-    void applyReference (float* const* mixed, int count) noexcept
+        cosine), so correlated, aligned signals cannot add up to a louder one. Returns false if a
+        seek raced the read. */
+    bool applyReference (float* const* mixed, int count) noexcept
     {
         if (! originalJoined)
-            return; // the stem mix sounds; a choice already made fades in from it on joining
+            return true; // the stem mix sounds; a choice already made fades in from it on joining
 
         float* originalChannels[2] = { originalBuffer[0].data(), originalBuffer[1].data() };
 
         if (! original.load (std::memory_order_relaxed)->read (generation, originalChannels, count))
-            return;
+            return false;
 
         const int goal = originalWanted.load (std::memory_order_relaxed) ? abFade : 0;
 
@@ -300,6 +304,8 @@ struct PlaybackEngine::Session
             mixed[0][i] += weight * (originalChannels[0][i] - mixed[0][i]);
             mixed[1][i] += weight * (originalChannels[1][i] - mixed[1][i]);
         }
+
+        return true;
     }
 
     /** Dips the last and first `wrapFade` frames around the loop seam (when looping), so the
