@@ -447,8 +447,9 @@ trying the fallbacks by hand: environment variable `SNDS_RENDER`, a comma list o
 - **Loading the picture.** `ArtworkLoader` decodes a song's artwork on a background thread, one at a
   time, and the newest song wins. `SongPanel::setSong` waits at most 20 ms for it, so an ordinary cover
   appears with its song. A slower one arrives later; until then the cap is plain, never the
-  previous song's picture, and the accents change only when it arrives. `fitForDisplay` scales a picture that is larger than a 4K
-  screen can show down to that (2376 x 2376 for a square one) and leaves any other untouched. Setting
+  previous song's picture, and the accents change only when it arrives. `fitForDisplay` scales a picture that is much larger than a
+  4K screen can show (above 3564 x 3564 for a square one) down, never below 2376 x 2376, and leaves any
+  other untouched. Setting
   the same song again (a new tempo, a located original) keeps the picture.
 
 **In the player.** `SongPanel` owns the `VisualHost` and a `VisualController`. A 30 Hz tick reads

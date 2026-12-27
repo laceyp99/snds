@@ -33,8 +33,9 @@ std::optional<ImageData> extractEmbeddedArtwork (const juce::File& file);
     a gradient, soft circles, and a row of bars. */
 juce::Image makeFallbackArtwork (const juce::String& seed, int size = 512);
 
-/** Makes a picture no larger than a 4K screen can show: one that is larger than 3840 x 2160 fits, with
-    room for the zoom of the visuals, is scaled down to that. Any other picture is returned untouched. */
+/** Limits a picture to about what a 4K screen can show, with room for the zoom of the visuals: one that is
+    more than 1.5 times as large as that is scaled down, but never below it. Any other picture is returned
+    untouched. */
 juce::Image fitForDisplay (juce::Image image);
 
 /** The picture in a file, fitted for display; invalid if it cannot be read. Slow for a large picture

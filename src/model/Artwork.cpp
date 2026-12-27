@@ -377,12 +377,15 @@ juce::Image fitForDisplay (juce::Image image)
     constexpr double maxWidth = 3840 * zoomRoom;
     constexpr double maxHeight = 2160 * zoomRoom;
 
+    // Scaling a slightly larger picture (3000 x 3000) would take longer than drawing it as it is.
+    constexpr double worthScaling = 1.5;
+
     if (! image.isValid())
         return image;
 
     const auto scale = std::min (maxWidth / image.getWidth(), maxHeight / image.getHeight());
 
-    if (scale >= 1.0)
+    if (scale * worthScaling >= 1.0)
         return image;
 
     const auto width = std::max (1, juce::roundToInt (image.getWidth() * scale));
@@ -395,8 +398,11 @@ juce::Image fitForDisplay (juce::Image image)
     while (image.getWidth() >= 2 * width && image.getHeight() >= 2 * height)
         image = image.rescaled (image.getWidth() / 2, image.getHeight() / 2);
 
+    if (image.getWidth() > worthScaling * width)
+        image = image.rescaled (width, height);
+
     // The native type, as the image loaders give: painting any other kind converts it every time.
-    return juce::NativeImageType().convert (image.rescaled (width, height));
+    return juce::NativeImageType().convert (image);
 }
 
 juce::Image loadArtworkForDisplay (const juce::File& file)
