@@ -326,7 +326,7 @@ change or clipping (peaks above 1.0 are preserved and recorded). See
     "vocals": {"file": "vocals.wav", "...": "same shape"}
   },
   "model": {"name": "htdemucs", "signature": "955717e8", "file": "955717e8-8726e21a.th", "sha256": "<hex>",
-            "settings": {"overlap": 0.25, "shifts": 0}},
+            "settings": {"overlap": 0.25, "shifts": 0, "split": true}},
   "bpm": {
     "value": 120.0, "confidence": 0.8, "beats": 20, "alternatives": [60.0, 240.0], "error": null,
     "analyzer": {"name": "beat_this", "version": "1.1.0", "checkpointSha256": "<hex>"},
@@ -363,8 +363,8 @@ listing does not scan audio content.
 
 New preparations also record `source.audioSha256` and `model.settings`, both optional. The first is
 the SHA-256 of the ASCII line `<sampleRate> <channels> <frames>\n` followed by the decoded samples
-(interleaved little-endian float32). The second holds the separation settings that shape the stems;
-a change to them must change this object. They only serve to find reusable stems and do not affect
+(interleaved little-endian float32). The second holds the separation settings exactly as
+they are passed to the model; other changes that audibly alter the stems must add a value here. They only serve to find reusable stems and do not affect
 loading. Older entries without them stay playable, are never rewritten, and are never matched: such
 a song is separated once more after a tag edit, and its new entry has the fields.
 

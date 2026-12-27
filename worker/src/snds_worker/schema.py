@@ -43,7 +43,7 @@ def model_entry() -> dict[str, Any]:
         "signature": model.MODEL_SIGNATURE,
         "file": model.MODEL_FILENAME,
         "sha256": model.MODEL_SHA256,
-        "settings": {"overlap": separation.OVERLAP, "shifts": separation.SHIFTS},
+        "settings": dict(separation.MODEL_SETTINGS),
     }
 
 

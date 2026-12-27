@@ -27,7 +27,9 @@ MODEL_RATE = 44_100
 STEMS = ("drums", "bass", "other", "vocals")
 SILENCE_STD = 1e-8
 OVERLAP = 0.25
-SHIFTS = 0
+# Passed to apply_model as they are and recorded in song.json, so stems made with other settings
+# are never reused. Anything else that audibly changes the stems needs an entry here too.
+MODEL_SETTINGS = {"overlap": OVERLAP, "shifts": 0, "split": True}
 
 Progress = Callable[[float], None]
 
@@ -210,11 +212,9 @@ class DemucsSeparator:
                 self._model,
                 ((wav - mean) / std)[None],
                 device=self._device,
-                shifts=SHIFTS,
-                split=True,
-                overlap=OVERLAP,
                 progress=False,
                 pool=pool,
+                **MODEL_SETTINGS,
             )[0]
             if self._device.type == "cuda":
                 torch.cuda.synchronize(self._device)

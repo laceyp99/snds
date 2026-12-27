@@ -6,10 +6,12 @@ import errno
 import json
 import shutil
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import soundfile as sf
+import torch
 
 from helpers import make_request, run_job, write_mp3, write_wav
 from snds_worker import bpm, finalize, reuse, schema, separation
@@ -293,6 +295,22 @@ def test_an_intact_entry_is_used_when_another_one_is_damaged(
     assert finalize.verify_package(entry(run), entry(run).name)[0] == schema.COMPLETE
 
 
+def test_a_stem_that_soundfile_cannot_read_back_is_not_fatal(
+    tmp_path: Path, original: Path, first, monkeypatch
+) -> None:
+    def unreadable(*_args):
+        raise sf.LibsndfileError(2)
+
+    with monkeypatch.context() as patch:
+        real = reuse.validate.validate_stems
+        checks = iter([unreadable, real])
+        patch.setattr(reuse.validate, "validate_stems", lambda *args: next(checks)(*args))
+        run = prepare(tmp_path, retag(original, "b.wav"))
+
+    assert run.exit_code == 0, run.terminal
+    assert run.separated
+
+
 def test_an_entry_deleted_while_it_is_copied(
     tmp_path: Path, original: Path, first, monkeypatch
 ) -> None:
@@ -352,8 +370,24 @@ def test_cancel_while_reusing(tmp_path: Path, original: Path, first, monkeypatch
     assert contents(entry(first)) == before
 
 
-def test_recorded_settings_are_the_ones_used(monkeypatch) -> None:
-    """Changing how songs are separated must stop the reuse of stems made the old way."""
-    monkeypatch.setattr(separation, "OVERLAP", 0.5)
+def test_every_setting_of_the_model_call_is_recorded(monkeypatch) -> None:
+    """A setting that is changed or added must stop the reuse of stems made without it."""
+    from demucs import apply
 
-    assert schema.model_entry()["settings"] == {"overlap": 0.5, "shifts": 0}
+    calls = []
+
+    def capture(_model, mix, **kwargs):
+        calls.append(kwargs)
+        return mix[:, None].repeat(1, 4, 1, 1)
+
+    monkeypatch.setattr(apply, "apply_model", capture)
+    separator = separation.DemucsSeparator.__new__(separation.DemucsSeparator)
+    separator._device = torch.device("cpu")
+    separator._model = SimpleNamespace(samplerate=44_100, segment=7.8)
+
+    separator.separate(torch.zeros(2, 1000), lambda _fraction: None, CancelToken())
+
+    shapes_nothing = {"device", "progress", "pool"}
+    (used,) = calls
+    recorded = schema.model_entry()["settings"]
+    assert {name: used[name] for name in used.keys() - shapes_nothing} == recorded

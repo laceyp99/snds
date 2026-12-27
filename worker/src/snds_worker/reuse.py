@@ -110,7 +110,7 @@ def reuse_stems(
             for stem in metadata["stems"].values():
                 _copy_stem(directory / stem["file"], package / stem["file"], stem["sha256"], token)
             validation = validate.validate_stems(package, source, token, lambda _fraction: None)
-        except (OSError, JobFailure) as error:
+        except (OSError, RuntimeError, JobFailure) as error:  # soundfile raises RuntimeError
             if isinstance(error, OSError) and error.errno == errno.ENOSPC:
                 raise
             log.warning("Not reusing the stems of %s: %s", directory.name, error)
