@@ -89,6 +89,7 @@ private:
         // Codes the app itself raises (SongSession), so none shows a bare message.
         for (const auto* code : { "import_rejected",
                                   "fingerprint_failed",
+                                  "storage_not_answering",
                                   "cache_remove_failed",
                                   "work_folder",
                                   "launch_failed",

@@ -4,7 +4,7 @@
 
 #include <functional>
 #include <memory>
-#include <thread>
+#include <optional>
 
 namespace snds
 {
@@ -54,7 +54,8 @@ struct FingerprintResult
         ok,
         cancelled,
         unreadable,
-        changedWhileReading
+        changedWhileReading,
+        wrongSize // not the size asked for; nothing was read
     };
 
     Status status = Status::unreadable;
@@ -66,15 +67,18 @@ struct FingerprintResult
 
 /** Hashes a file, blocking the calling thread. Reads in 1 MiB chunks; `progress` (bytes done,
     total) is called at most every 50 ms and once at the end; `shouldCancel` is polled before each
-    chunk. Run it on a background thread.
+    chunk. With `requiredSize`, a file of any other size is refused without reading it. Run it on a
+    background thread.
 */
 FingerprintResult computeFingerprint (const juce::File& file,
                                       const std::function<void (juce::int64, juce::int64)>& progress = {},
-                                      const std::function<bool()>& shouldCancel = {});
+                                      const std::function<bool()>& shouldCancel = {},
+                                      std::optional<juce::int64> requiredSize = {});
 
 /** computeFingerprint on its own thread, with results delivered to the message thread (or the
-    given dispatcher), in order, and never after destruction. Destroying the object cancels the
-    work within one chunk read.
+    given dispatcher, which must queue the closure, not run it on the spot), in order, and never
+    after destruction. Destroying the object cancels the work and returns at once: the thread stops
+    after the read it is in, which can take long on a drive or network share that no longer answers.
 */
 class FingerprintJob
 {
@@ -84,18 +88,13 @@ public:
     FingerprintJob (juce::File file,
                     std::function<void (juce::int64 done, juce::int64 total)> onProgress,
                     std::function<void (const FingerprintResult&)> onFinished,
-                    Dispatcher dispatcher = {});
+                    Dispatcher dispatcher = {},
+                    std::optional<juce::int64> requiredSize = {});
     ~FingerprintJob();
-
-    /** Asks the work to stop; onFinished then reports Status::cancelled. Non-blocking. */
-    void cancel();
-
-    bool isRunning() const;
 
 private:
     struct Shared;
-    std::shared_ptr<Shared> shared;
-    std::thread worker;
+    std::shared_ptr<Shared> shared; // also held by the thread, which may outlive this object
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (FingerprintJob)
 };

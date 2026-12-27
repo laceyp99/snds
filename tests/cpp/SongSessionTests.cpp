@@ -4,7 +4,13 @@
 #include "TestHelpers.h"
 #include "app/SongSession.h"
 
+#include <atomic>
 #include <cmath>
+#include <thread>
+
+#define NOMINMAX
+#include <windows.h>
+#include <winioctl.h>
 
 namespace snds
 {
@@ -37,6 +43,49 @@ juce::File writeWav (const juce::File& file, double frequency, double seconds = 
     return file;
 }
 
+/** Makes every open of `file` hang until release(), as on a share that stopped answering: an
+    opportunistic lock, which Windows breaks (and waits for) before letting anyone else in. */
+class StalledFile
+{
+public:
+    explicit StalledFile (const juce::File& file)
+        : handle (CreateFileW (file.getFullPathName().toWideCharPointer(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr,
+                               OPEN_EXISTING,
+                               FILE_FLAG_OVERLAPPED,
+                               nullptr))
+    {
+        overlapped.hEvent = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+        granted =
+            DeviceIoControl (handle, FSCTL_REQUEST_BATCH_OPLOCK, nullptr, 0, nullptr, 0, nullptr, &overlapped) == 0
+            && GetLastError() == ERROR_IO_PENDING;
+    }
+
+    ~StalledFile()
+    {
+        release();
+        CloseHandle (overlapped.hEvent);
+    }
+
+    /** True once somebody hangs in an open of the file. */
+    bool waitUntilHit() const { return granted && WaitForSingleObject (overlapped.hEvent, 20000) == WAIT_OBJECT_0; }
+
+    void release()
+    {
+        if (const auto open = handle.exchange (INVALID_HANDLE_VALUE); open != INVALID_HANDLE_VALUE)
+            CloseHandle (open);
+    }
+
+private:
+    std::atomic<HANDLE> handle;
+    OVERLAPPED overlapped {};
+    bool granted = false;
+
+    JUCE_DECLARE_NON_COPYABLE (StalledFile)
+};
+
 class SongSessionTests final : public juce::UnitTest
 {
 public:
@@ -59,6 +108,8 @@ public:
         runCacheHit();
         runFailures();
         runCancellation();
+        runHungStorage();
+        runCheckRaces();
         runRejections();
         runMissingOriginal();
         runSlowOriginalLookup();
@@ -438,6 +489,298 @@ private:
     }
 
     //==========================================================================
+    /** Runs `action` while `stalled` hangs and expects it not to wait for the file. */
+    void expectImmediate (StalledFile& stalled, const juce::String& what, const std::function<void()>& action)
+    {
+        juce::WaitableEvent done;
+        std::thread rescue (
+            [&]
+            {
+                if (! done.wait (4000))
+                    stalled.release(); // so that code that does wait fails this test instead of hanging it
+            });
+        const auto before = juce::Time::getMillisecondCounterHiRes();
+        action();
+        expect (juce::Time::getMillisecondCounterHiRes() - before < 2000.0, what + " does not wait for the file");
+        done.signal();
+        rescue.join();
+    }
+
+    void runHungStorage()
+    {
+        const auto song = writeWav (workRoot.child ("music\\hung.wav"), 205.0);
+        const auto other = writeWav (workRoot.child ("music\\answers.wav"), 206.0);
+
+        beginTest ("Cancel and closing are immediate while the drive of the file being imported does not answer");
+        for (const bool whileHashing : { false, true })
+        {
+            for (const bool destroy : { false, true })
+            {
+                Rig rig (*this, "publish");
+                std::atomic<int> posted { 0 };
+                rig.environment.dispatcher = [&posted, post = rig.queue.dispatcher()] (std::function<void()> work)
+                {
+                    post (std::move (work));
+                    ++posted;
+                };
+                rig.session = std::make_unique<SongSession> (rig.environment);
+                rig.session->onStatusChanged = [&rig] (const SessionStatus& status) { rig.history.push_back (status); };
+
+                std::optional<StalledFile> stalled;
+
+                if (! whileHashing)
+                    stalled.emplace (song);
+
+                rig.session->importSong (song);
+
+                if (whileHashing)
+                {
+                    // Validated, but not delivered yet: the next open is the one that hashes.
+                    while (posted == 0)
+                        juce::Thread::sleep (1);
+
+                    stalled.emplace (song);
+                    rig.queue.runQueued();
+                    expectEquals (rig.session->status().stage, juce::String ("Reading the file"));
+                }
+
+                expect (stalled->waitUntilHit());
+
+                if (destroy)
+                {
+                    const auto calls = rig.history.size();
+                    expectImmediate (*stalled, "closing", [&] { rig.session.reset(); });
+                    stalled->release();
+                    rig.queue.pumpUntil ([] { return false; }, 100);
+                    expect (rig.history.size() == calls, "no status change after destruction");
+                    continue;
+                }
+
+                expectImmediate (*stalled,
+                                 "cancel",
+                                 [&]
+                                 {
+                                     rig.session->cancel();
+                                     rig.queue.pumpUntil ([&] { return ! rig.session->status().isBusy(); });
+                                 });
+                expectEquals (rig.session->status().headline, juce::String ("Import cancelled."));
+
+                // Another song can be imported while the first read still hangs, whose answer changes nothing.
+                rig.session->importSong (other);
+                expect (rig.waitFor (State::awaitingArtwork));
+                stalled->release();
+                rig.queue.pumpUntil ([] { return false; }, 100);
+                expect (rig.session->status().state == State::awaitingArtwork);
+                expectEquals (rig.session->status().songName, other.getFileName());
+
+                rig.session->cancel();
+                rig.session->importSong (song);
+                expect (rig.waitFor (State::awaitingArtwork), "the same song imports once the drive answers");
+                expectEquals (rig.session->status().songName, song.getFileName());
+            }
+        }
+
+        beginTest (
+            "Cancel and closing are immediate while the drive of a file offered as the original does not answer");
+        {
+            Rig rig (*this, "publish");
+            expect (rig.importAndPrepare (song));
+            const auto key = rig.session->openSong()->entry.key;
+            const auto moved = workRoot.child ("elsewhere\\hung moved.wav");
+            moved.getParentDirectory().createDirectory();
+            expect (song.moveFileTo (moved));
+            rig.session->openCached (key);
+            expect (rig.originalSettled() && rig.session->openSong()->originalMissing());
+
+            StalledFile stalled (moved);
+            rig.session->locateOriginal (moved);
+            expect (stalled.waitUntilHit());
+            expectImmediate (stalled,
+                             "cancel",
+                             [&]
+                             {
+                                 rig.session->cancel();
+                                 rig.queue.pumpUntil ([&] { return ! rig.session->status().isBusy(); });
+                             });
+            expectEquals (rig.session->status().headline, juce::String ("Locate cancelled."));
+            stalled.release();
+            rig.queue.pumpUntil ([] { return false; }, 100);
+            expect (rig.session->openSong()->originalMissing(), "the late answer is dropped");
+            expect (! rig.originals.find (key).has_value() || *rig.originals.find (key) != moved, "and not remembered");
+
+            StalledFile again (moved);
+            rig.session->locateOriginal (moved);
+            expect (again.waitUntilHit());
+            expectImmediate (again, "closing", [&] { rig.session.reset(); });
+        }
+
+        beginTest ("Retrying against a drive that does not answer stops at a limit, until the drive answers");
+        {
+            Rig rig (*this, "publish");
+            const auto dead = writeWav (workRoot.child ("music\\dead.wav"), 207.0);
+            StalledFile stalled (dead);
+            int refused = 0;
+
+            for (int i = 0; i < 20; ++i)
+            {
+                rig.session->importSong (dead);
+                refused += rig.session->status().failureCode == "storage_not_answering" ? 1 : 0;
+                rig.session->cancel();
+            }
+
+            expect (stalled.waitUntilHit());
+            expectEquals (refused, 12, "at most eight reads hang at once");
+            expect (rig.session->status().guidance.isNotEmpty());
+
+            stalled.release();
+            expect (rig.queue.pumpUntil (
+                        [&]
+                        {
+                            rig.session->importSong (other); // ignored while busy
+                            return rig.session->status().state == State::awaitingArtwork;
+                        }),
+                    "imports work again");
+        }
+    }
+
+    void runCheckRaces()
+    {
+        beginTest ("Cancelling just as a check finishes drops the result");
+        {
+            Rig rig (*this, "publish");
+            const auto song = writeWav (workRoot.child ("music\\just finished.wav"), 208.0, 0.1);
+            std::atomic<int> posted { 0 };
+            rig.environment.dispatcher = [&posted, post = rig.queue.dispatcher()] (std::function<void()> work)
+            {
+                post (std::move (work));
+                ++posted;
+            };
+            rig.session = std::make_unique<SongSession> (rig.environment);
+
+            // The first post is the validation; the hash of a small file posts its last progress, then the result.
+            for (const int posts : { 1, 2, 3 })
+            {
+                posted = 0;
+                rig.session->importSong (song);
+
+                while (posted < posts)
+                {
+                    if (posted == 1)
+                        rig.queue.runQueued();
+
+                    juce::Thread::sleep (1);
+                }
+
+                rig.session->cancel();
+                rig.queue.pumpUntil ([] { return false; }, 50);
+                expect (rig.session->status().state == State::idle, "after " + juce::String (posts) + " posts");
+                expectEquals (rig.session->status().headline, juce::String ("Import cancelled."));
+            }
+        }
+
+        beginTest ("Importing, cancelling, locating and closing at random never lets a cancelled check through");
+        Rig rig (*this, "publish");
+        const auto prepared = writeWav (workRoot.child ("music\\check race.wav"), 209.0, 0.1);
+        expect (rig.importAndPrepare (prepared));
+        const auto key = rig.session->openSong()->entry.key;
+        const auto copy = workRoot.child ("elsewhere\\check race copy.wav");
+        copy.getParentDirectory().createDirectory();
+        expect (prepared.moveFileTo (copy));
+
+        const std::vector<juce::File> songs { writeWav (workRoot.child ("music\\check a.wav"), 211.0, 0.1),
+                                              writeWav (workRoot.child ("music\\check b.wav"), 212.0, 0.1) };
+        std::vector<std::unique_ptr<StalledFile>> stalls (songs.size());
+        juce::Random random (20261227);
+        juce::String active; // the song being checked, "locating", or empty when nothing may be reported
+        int unexpected = 0, finished = 0, located = 0, refused = 0;
+
+        const auto restart = [&]
+        {
+            rig.session.reset();
+            active = {};
+            rig.session = std::make_unique<SongSession> (rig.environment);
+            rig.session->onStatusChanged = [&] (const SessionStatus& status)
+            {
+                if (status.state == State::checking || status.state == State::awaitingArtwork)
+                    unexpected += status.songName == active ? 0 : 1;
+                else if (status.state == State::locating)
+                    unexpected += active == "locating" ? 0 : 1;
+                else if (status.state == State::failed && status.failureCode != "storage_not_answering")
+                    ++unexpected;
+
+                finished += status.state == State::awaitingArtwork ? 1 : 0;
+            };
+            rig.session->onSongOpened = [&] (const OpenSong& song)
+            {
+                unexpected += song.originalJustLocated && active != "locating" ? 1 : 0;
+                located += song.originalJustLocated ? 1 : 0;
+            };
+        };
+
+        rig.environment.originalSize = [] (const juce::File&) -> std::optional<juce::int64> { return std::nullopt; };
+        restart();
+        const auto rounds = juce::SystemStats::getEnvironmentVariable ("SNDS_HEAVY_TESTS", {}) == "1" ? 20000 : 600;
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            const auto action = random.nextInt (12);
+            const auto pick = static_cast<size_t> (random.nextInt (2));
+            const bool busy = rig.session->status().isBusy();
+
+            if (action < 4 && ! busy)
+            {
+                active = songs[pick].getFileName();
+                rig.session->importSong (songs[pick]);
+                refused += rig.session->status().failureCode == "storage_not_answering" ? 1 : 0;
+            }
+            else if (action < 6 && ! busy)
+            {
+                rig.session->openCached (key);
+                rig.queue.pumpUntil ([&] { return ! rig.session->openSong()->originalPending; });
+                active = "locating";
+                rig.session->locateOriginal (copy);
+            }
+            else if (action < 7)
+            {
+                active = {};
+                rig.session->cancel();
+                unexpected += rig.session->status().isBusy() ? 1 : 0;
+            }
+            else if (action < 8)
+                restart();
+            else if (action < 9)
+            {
+                stalls[pick].reset(); // first: opening the file to stall it would hang on an earlier stall
+
+                if (random.nextInt (3) == 0)
+                    stalls[pick] = std::make_unique<StalledFile> (songs[pick]);
+            }
+            else
+                rig.queue.pumpUntil ([] { return false; }, random.nextInt (25));
+
+            rig.queue.runQueued();
+        }
+
+        logMessage (juce::String (rounds) + " rounds: " + juce::String (finished) + " checks finished, "
+                    + juce::String (located) + " originals located, " + juce::String (refused) + " refused");
+        expectEquals (unexpected, 0);
+        expect (finished > 0 && located > 0);
+        expect (rig.cache.listJobs().empty(), "no check wrote a job folder");
+
+        stalls.clear();
+        rig.session->cancel();
+        active = songs.front().getFileName();
+        expect (rig.queue.pumpUntil (
+                    [&]
+                    {
+                        rig.session->importSong (songs.front());
+                        return rig.session->status().state == State::awaitingArtwork;
+                    }),
+                "the session still works");
+        rig.session.reset(); // its callbacks refer to this scope
+    }
+
+    //==========================================================================
     void runRejections()
     {
         beginTest ("Unusable files fail with the reason and never reach the worker");
@@ -506,10 +849,11 @@ private:
         expectEquals (rig.session->status().failureCode, juce::String ("locate_mismatch"));
         expect (! rig.session->openSong()->originalAvailable);
 
-        // A file of another size: refused without hashing.
+        // A file of another size: refused without reading it.
         rig.session->dismissFailure();
         rig.session->locateOriginal (writeWav (workRoot.child ("elsewhere\\longer.wav"), 247.0, 1.0));
-        expect (rig.session->status().state == State::failed);
+        expect (rig.queue.pumpUntil ([&] { return rig.session->status().state == State::failed; }));
+        expect (rig.session->status().detail.contains ("different size"), rig.session->status().detail);
         expectEquals (rig.session->status().failureCode, juce::String ("locate_mismatch"));
         expect (! rig.session->openSong()->originalAvailable);
 

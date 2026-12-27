@@ -157,6 +157,10 @@ public:
 
     void importSong (const juce::File& source);
     void provideArtwork (ArtworkChoice choice);
+
+    /** Stops the current operation. While a file is only being read (checking, locating) this takes
+        effect at once, even if its drive no longer answers: the read is left to end by itself and its
+        answer is dropped. A running worker is asked to stop first (cancelling). */
     void cancel();
 
     /** After a failure with canRetry: prepare again with the same file and artwork. */
@@ -196,6 +200,7 @@ private:
                const juce::String& code = {},
                const juce::String& details = {});
     void backToIdle (const juce::String& headline, const juce::String& detail = {});
+    bool canStartCheck();
 
     void validationFinished (Validated validated);
     void fingerprintFinished (const FingerprintResult& result);
@@ -218,7 +223,8 @@ private:
     std::optional<OpenSong> opened;
 
     std::unique_ptr<Context> context;
-    std::unique_ptr<AsyncTask<Validated>> validation;
+    std::shared_ptr<int> checkToken = std::make_shared<int>(); // one copy per thread reading a source file
+    std::unique_ptr<AbandonableTask<Validated>> validation;
     std::unique_ptr<FingerprintJob> fingerprint;
     std::unique_ptr<FingerprintJob> locating;
     std::unique_ptr<AbandonableTask<OriginalLookup>> originalLookup; // for the open song

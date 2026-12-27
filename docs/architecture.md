@@ -72,7 +72,7 @@ One class owns the import flow on the message thread; everything slow runs elsew
 back through the dispatcher (the message thread in the app, a test queue in tests).
 
 ```
-importSong -> validate + read embedded art (AsyncTask) -> fingerprint (FingerprintJob, progress)
+importSong -> validate + read embedded art (AbandonableTask) -> fingerprint (FingerprintJob, progress)
   -> cache lookup
        playable        -> open it (no artwork question, no worker)
        incompatible /
@@ -112,6 +112,13 @@ its answer is dropped. Opening another song, closing the song, locating the orig
 quitting all abandon it. `PlaybackController::originalResolved` checks an original that was found late
 in the background while the stems stay playable, then adds it at the current playhead without touching
 the mix; if the song is playing it carries on.
+
+The file being imported, and a file offered to `locateOriginal`, can be on such a share too. Everything
+that touches them (existence, size, header, artwork, hash) runs on a background thread, and Cancel and
+quitting abandon it: a `FingerprintJob`, like an `AbandonableTask`, does not wait for its thread when it
+is destroyed, and its progress and result are dropped. The thread ends when Windows gives up on the
+read. At most eight such threads may exist at once, counting abandoned ones; after that an import or
+Locate fails with `storage_not_answering` until one ends.
 
 `Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
 

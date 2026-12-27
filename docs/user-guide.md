@@ -75,7 +75,8 @@ The estimate reads "about X left in this step" and shows the time spent so far, 
 "CPU". It is per step on purpose, because the total is not predictable. [Measured times](testing.md#measured-baselines) give a feel for it.
 
 - **Cancel** stops the worker right away, removes the unfinished files, and leaves nothing
-  playable behind. Your original is untouched.
+  playable behind. Your original is untouched. While SNDS is still reading your file, Cancel works at
+  once even if the drive or network share it is on has stopped answering.
 - Only one song is prepared at a time. Import is disabled until it finishes.
 - The CUDA GPU is used automatically when the worker confirms it works. **Use the CPU only** forces
   the CPU. If the GPU fails in the middle of a job, press **Retry on CPU**.
