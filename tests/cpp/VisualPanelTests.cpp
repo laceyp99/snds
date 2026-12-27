@@ -16,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -253,6 +254,20 @@ private:
             {
                 const SongCard closedWhileWaiting (song, {}, exists);
             }
+
+            // Opened again and again meanwhile: only a few threads wait.
+            const auto asked = std::make_shared<std::atomic<int>> (0);
+
+            for (int i = 0; i < 10; ++i)
+                const SongCard again (song,
+                                      {},
+                                      [exists, asked] (const juce::File& file)
+                                      {
+                                          ++*asked;
+                                          return exists (file);
+                                      });
+
+            expect (*asked <= 2, "four at once, and two were waiting already");
             held.release();
             expect (test::MessageLoop::pumpUntil ([&] { return card.actionButton().isEnabled(); }));
         }

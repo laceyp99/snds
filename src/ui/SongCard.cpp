@@ -4,6 +4,8 @@
 #include "ui/TempoFxSection.h"
 #include "ui/Theme.h"
 
+#include <atomic>
+
 namespace snds
 {
 namespace
@@ -13,6 +15,7 @@ constexpr int nameWidth = 84;
 constexpr int rowGap = 9;
 constexpr int linkHeight = 18;
 constexpr int checkGraceMs = 20; // about a frame: a normal disk answers before the card shows
+constexpr int maxChecks = 4;     // at once, however often a card is opened while a server hangs
 
 juce::Font nameFont()
 {
@@ -69,11 +72,26 @@ SongCard::SongCard (const OpenSong& song,
     if (originalAvailable)
     {
         action.setButtonText ("Show in folder");
-        originalCheck = std::make_unique<AbandonableTask<bool>> (
-            messageThreadDispatcher(),
-            [exists = std::move (exists), file = original] { return exists (file); },
-            [this] (bool found) { action.setEnabled (found); });
-        action.setEnabled (originalCheck->waitBriefly (checkGraceMs).value_or (false));
+        action.setEnabled (false);
+
+        // Checks of closed cards run on until their disk gives up; the count is shared with them.
+        static const auto running = std::make_shared<std::atomic<int>> (0);
+
+        if (*running < maxChecks)
+        {
+            ++*running;
+            originalCheck = std::make_unique<AbandonableTask<bool>> (
+                messageThreadDispatcher(),
+                [exists = std::move (exists), file = original, count = running]
+                {
+                    const auto found = exists (file);
+                    --*count;
+                    return found;
+                },
+                [this] (bool found) { action.setEnabled (found); });
+            action.setEnabled (originalCheck->waitBriefly (checkGraceMs).value_or (false));
+        }
+
         action.onClick = [this] { original.revealToUser(); };
     }
     else
