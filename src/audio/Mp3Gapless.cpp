@@ -7,21 +7,17 @@ namespace snds::audio
 {
 namespace
 {
-struct FrameHeader
+std::uint32_t readBigEndian32 (const std::uint8_t* p)
 {
-    bool valid = false;
-    bool mpeg1 = false;
-    bool crc = false;
-    int sampleRate = 0;
-    int channels = 0;
-    int samplesPerFrame = 0;
-};
+    return (static_cast<std::uint32_t> (p[0]) << 24) | (static_cast<std::uint32_t> (p[1]) << 16)
+         | (static_cast<std::uint32_t> (p[2]) << 8) | p[3];
+}
+} // namespace
 
-FrameHeader parseFrameHeader (const std::uint8_t* p)
+Mp3FrameHeader parseMp3FrameHeader (const std::uint8_t* p)
 {
-    FrameHeader header;
-    const auto word = (static_cast<std::uint32_t> (p[0]) << 24) | (static_cast<std::uint32_t> (p[1]) << 16)
-                    | (static_cast<std::uint32_t> (p[2]) << 8) | p[3];
+    Mp3FrameHeader header;
+    const auto word = readBigEndian32 (p);
     const auto version = (word >> 19) & 3; // 3 = MPEG1, 2 = MPEG2, 0 = MPEG2.5
     const auto layer = (word >> 17) & 3;   // 1 = Layer III
     const auto bitrateIndex = (word >> 12) & 15;
@@ -32,22 +28,24 @@ FrameHeader parseFrameHeader (const std::uint8_t* p)
         return header;
 
     static constexpr int rates[3][3] = { { 44100, 48000, 32000 }, { 22050, 24000, 16000 }, { 11025, 12000, 8000 } };
+    static constexpr int kilobits[2][15] = {
+        { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }, // MPEG1
+        { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },     // MPEG2 and 2.5
+    };
     const int row = version == 3 ? 0 : (version == 2 ? 1 : 2);
     header.valid = true;
     header.mpeg1 = version == 3;
     header.crc = ((word >> 16) & 1) == 0;
+    header.padded = ((word >> 9) & 1) != 0;
     header.sampleRate = rates[row][rateIndex];
     header.channels = ((word >> 6) & 3) == 3 ? 1 : 2;
     header.samplesPerFrame = header.mpeg1 ? 1152 : 576;
+    header.sideInfoBytes = header.mpeg1 ? (header.channels == 1 ? 17 : 32) : (header.channels == 1 ? 9 : 17);
+    header.frameBytes =
+        header.samplesPerFrame / 8 * 1000 * kilobits[header.mpeg1 ? 0 : 1][bitrateIndex] / header.sampleRate
+        + (header.padded ? 1 : 0);
     return header;
 }
-
-std::uint32_t readBigEndian32 (const std::uint8_t* p)
-{
-    return (static_cast<std::uint32_t> (p[0]) << 24) | (static_cast<std::uint32_t> (p[1]) << 16)
-         | (static_cast<std::uint32_t> (p[2]) << 8) | p[3];
-}
-} // namespace
 
 Mp3Info parseMp3 (const void* data, std::size_t size)
 {
@@ -64,12 +62,12 @@ Mp3Info parseMp3 (const void* data, std::size_t size)
     }
 
     // Find the first frame (resync over padding between the tag and the audio).
-    FrameHeader header;
+    Mp3FrameHeader header;
     const auto searchLimit = std::min (size, position + 4096);
 
     for (; position + 4 <= searchLimit; ++position)
     {
-        header = parseFrameHeader (bytes + position);
+        header = parseMp3FrameHeader (bytes + position);
 
         if (header.valid)
             break;
@@ -84,8 +82,7 @@ Mp3Info parseMp3 (const void* data, std::size_t size)
     info.samplesPerFrame = header.samplesPerFrame;
 
     // The Xing/Info tag sits after the header, optional CRC and side information.
-    const std::size_t sideInfo = header.mpeg1 ? (header.channels == 1 ? 17 : 32) : (header.channels == 1 ? 9 : 17);
-    const auto tag = position + 4 + (header.crc ? 2 : 0) + sideInfo;
+    const auto tag = position + 4 + (header.crc ? 2 : 0) + static_cast<std::size_t> (header.sideInfoBytes);
 
     if (tag + 8 > size || (std::memcmp (bytes + tag, "Xing", 4) != 0 && std::memcmp (bytes + tag, "Info", 4) != 0))
         return info;

@@ -1,5 +1,7 @@
 #include "audio/OriginalAlignment.h"
 
+#include "audio/IndexedMp3Reader.h"
+
 #include <juce_dsp/juce_dsp.h>
 
 #include <algorithm>
@@ -203,6 +205,12 @@ OriginalPlan planOriginal (const juce::File& originalFile,
     {
         plan.mp3 = parseMp3 (originalFile);
         plan.leadingSkip = predictedLeadingSkip (plan.mp3);
+
+        // Other decoders of .mp3 files (Windows Media) count samples differently.
+        const bool isJuceMp3 = reader->getFormatName() == juce::MP3AudioFormat().getFormatName();
+
+        if (auto stream = originalFile.createInputStream(); isJuceMp3 && stream != nullptr)
+            reader = std::make_unique<IndexedMp3Reader> (std::move (reader), std::move (stream));
     }
     else if (decodedFrames != songFrames)
     {

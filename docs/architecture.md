@@ -118,6 +118,13 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
   offset + cross-correlation, summary logged). The prepared song is handed to the engine, paused
   at the start. A song prepared before the device is up waits for it. Opening the same song again
   (the original was located) keeps the playhead.
+- **Seeking in an MP3 original**: `IndexedMp3Reader` wraps JUCE's MP3 reader, which can only find a
+  position by parsing every frame before it. It lists where each frame starts (reading only as far as
+  seeks need, in 256 KB blocks) and starts a decoder a few frames before the target, with the earlier
+  bytes that frame depends on (the bit reservoir). Positions are those of decoding from the first frame,
+  which is what the worker's stems are aligned to. The list ends at anything it cannot account for (junk
+  between frames, a change of sample rate or channel count, free format, a missing reservoir); targets
+  past that, and files with bytes other than one ID3v2 tag before the audio, use JUCE's own reader.
 - **Views, not logic, in the UI**: `TransportBar` polls `PlaybackController::view()` at 20 Hz.
   States: unloaded, preparing (also "waiting for an audio device"), ready, playing, paused,
   failed (a stem is unusable or its size differs from `song.json`); orthogonally the original is
