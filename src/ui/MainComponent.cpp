@@ -125,9 +125,7 @@ MainComponent::MainComponent (WorkerLocation location,
             return;
 
         settings->setForceCpu (forceCpu);
-
-        if (const auto saved = settings->save(); saved.failed())
-            logWarning ("Could not save settings: " + saved.getErrorMessage());
+        settings->saveInBackground ("Could not save settings: ");
     };
 
     if (paths.has_value())
@@ -392,9 +390,7 @@ void MainComponent::recordRecent (const OpenSong& song)
 
     settings->setRecentSongs (
         recent::withRecorded (std::move (list), { song.entry.key, metadata.source.fileName, path }));
-
-    if (const auto saved = settings->save(); saved.failed())
-        logWarning ("Could not save recent songs: " + saved.getErrorMessage());
+    settings->saveInBackground ("Could not save recent songs: ");
 }
 
 void MainComponent::openLibraryItem (const LibraryItem& item)
@@ -440,9 +436,7 @@ void MainComponent::removeLibraryItem (const LibraryItem& item)
         return;
 
     settings->setRecentSongs (recent::without (settings->getRecentSongs(), item.key));
-
-    if (const auto saved = settings->save(); saved.failed())
-        logWarning ("Could not save recent songs: " + saved.getErrorMessage());
+    settings->saveInBackground ("Could not save recent songs: ");
 
     refreshLibrary();
 }
