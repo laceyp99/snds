@@ -186,6 +186,13 @@ struct PlaybackEngine::Session
         does anything wait for it. */
     bool hearsOriginal() const noexcept { return abIndex > 0; }
 
+    /** Audio thread: the original was chosen, but the stem mix sounds until it has caught up. */
+    bool stemsStandIn() const noexcept
+    {
+        return rampIndex > 0 && ! hearsOriginal() && ! originalJoined
+            && originalWanted.load (std::memory_order_relaxed);
+    }
+
     /** Audio thread: whether the stems may go on, given what the original holds. An original that is
         not heard never holds them up: if it is short it leaves the lockstep, to rejoin later. */
     bool originalAllows (int frames) noexcept
@@ -700,6 +707,7 @@ void PlaybackEngine::requestSeek (std::int64_t frame)
             t.position = static_cast<std::uint64_t> (frame);
             t.buffering = true;
             t.atEnd = false;
+            t.stemsStandIn = false;
         });
 
     // If nothing is sounding the audio thread is not touching the streams: go now, so the
@@ -739,7 +747,7 @@ void PlaybackEngine::deviceStopped()
 {
     // Holding the session lock keeps a callback that is still winding down out of the render state.
     const juce::SpinLock::ScopedLockType lock (sessionLock);
-    setPlaying (false);
+    changeTransport ([] (Transport& t) { t.playing = t.stemsStandIn = false; });
     audible.store (false, std::memory_order_release);
 
     if (session != nullptr)
@@ -805,6 +813,7 @@ void PlaybackEngine::publishStatus (const Session& current, Transport before) no
     now.buffering = ! current.ready;
     now.atEnd = current.atEnd;
     now.playing = before.playing && ! current.atEnd;
+    now.stemsStandIn = current.stemsStandIn();
     transport.compare_exchange_strong (before, now, std::memory_order_release, std::memory_order_relaxed);
 }
 

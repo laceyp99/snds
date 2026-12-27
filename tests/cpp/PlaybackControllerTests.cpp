@@ -957,6 +957,10 @@ private:
         OriginalAvailability availability;
         availability.kind = OriginalAvailability::Kind::checking;
         expect (TransportBar::describeOriginal (availability).contains ("Checking"));
+        availability.kind = OriginalAvailability::Kind::available;
+        expect (TransportBar::describeOriginal (availability).isEmpty());
+        expectEquals (TransportBar::describeOriginal (availability, true),
+                      juce::String ("Original still loading. Playing the stems."));
         availability.kind = OriginalAvailability::Kind::unusable;
         availability.reason = "offset by 5 samples";
         expect (TransportBar::describeOriginal (availability).contains ("offset by 5 samples"));

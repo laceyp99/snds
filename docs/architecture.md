@@ -177,7 +177,7 @@ block is silence and the callback moves on.
 | message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
 | audio -> message/UI/visuals | atomics only: `audible`, underrun count, `MeterStore` |
-| message <-> audio (transport state) | one atomic word: playing, position, buffering and at the end. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
+| message <-> audio (transport state) | one atomic word: playing, position, buffering, at the end, stems standing in for the original. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
 | message -> audio (original attached) | one atomic pointer, set at most once per loaded song and valid until the song is unloaded |
 | message <-> audio (song swap) | `sessionLock`: the control side holds it for a pointer swap, `prepare` and `deviceStopped`; the audio side only try-locks |
 
@@ -194,8 +194,10 @@ and any crossfade is over), it leaves the lockstep and the stems play on. It rej
 it holds safe read-ahead from the stems' frame on. An original attached mid-song joins the same way.
 Meanwhile the audio thread keeps moving the stream's consumed counter with the stems, and the prefetch
 thread carries on from there, so the frames missed during a long stall are never read. Choosing Original
-while it is behind keeps the stem mix playing and crossfades when it rejoins; a start or seek on Original waits
-for it, and an original that stalls while it is heard is an underrun like any other.
+while it is behind keeps the stem mix playing and crossfades when it rejoins. Until then the engine reports
+`isStemMixStandingIn()` and the player says "Original still loading. Playing the stems."; from storage slower
+than playback that can last. A start or seek on Original waits for it, and an original that stalls while it is
+heard is an underrun like any other.
 
 The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
 step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.

@@ -1100,12 +1100,15 @@ private:
         Playing song (60013);
         song.stall();
         song.run (stallBlocks);
+        expect (! song.engine.isStemMixStandingIn(), "Stem Mix is what was chosen");
         song.engine.setOriginalSelected (true);
         song.run (50);
         const auto recovered = song.all.size();
         expect (song.isExactly (1.0f, ramp, recovered));
+        expect (song.engine.isStemMixStandingIn(), "and the engine says that the stems play in its place");
         song.recover();
         song.run (150);
+        expect (! song.engine.isStemMixStandingIn());
         expect (song.isExactly (0.5f, recovered + 80 * 512, song.all.size()), "then the original, aligned");
         bool bounded = true;
 

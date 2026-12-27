@@ -188,7 +188,7 @@ juce::String MixPanel::describeNote (const PlaybackView& view)
     if (view.hasSong() && ! view.deviceUsable())
         return "No audio output. Mix changes apply when the device is back.";
 
-    if (view.hasSong() && view.originalSelected)
+    if (view.hasSong() && view.playsOriginal())
         return "Original is playing and bypasses mix controls. Output protection remains active.";
 
     return "These controls shape Stem Mix. Original bypasses them; both modes use output protection.";
@@ -336,7 +336,7 @@ void MixPanel::refresh()
 
     // While the Original plays, or nothing can be heard, the mix is not what you hear: the stem plates
     // and the controls in the floating panels fade. They stay usable, for when the mix is heard again.
-    const auto dimmed = view.hasSong() && (view.originalSelected || ! view.deviceUsable());
+    const auto dimmed = view.hasSong() && (view.playsOriginal() || ! view.deviceUsable());
 
     for (auto* component : std::initializer_list<juce::Component*> { cards[0].get(),
                                                                      cards[1].get(),

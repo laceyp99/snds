@@ -120,6 +120,10 @@ public:
     bool setOriginalSelected (bool shouldPlayOriginal);
     bool isOriginalSelected() const noexcept { return originalSelected.load (std::memory_order_acquire); }
 
+    /** True while the original is chosen but the stem mix sounds, because the original is still loading or has
+        fallen behind. */
+    bool isStemMixStandingIn() const noexcept { return transport.load (std::memory_order_acquire).stemsStandIn; }
+
     /** The output device stopped or went away (any thread except the audio callback). Pauses the
         transport at its position without a fade, so nothing waits for a callback that will not
         come; seeks then take effect at once and a new prepare() restarts the streams at the
@@ -183,7 +187,8 @@ private:
         std::uint64_t playing : 1 = 0;
         std::uint64_t buffering : 1 = 0;
         std::uint64_t atEnd : 1 = 0;
-        std::uint64_t changes : 21 = 0; // counts the control thread's changes (wraps)
+        std::uint64_t stemsStandIn : 1 = 0; // the original was chosen, but the stem mix sounds
+        std::uint64_t changes : 20 = 0;     // counts the control thread's changes (wraps)
     };
 
     template <typename Change>
