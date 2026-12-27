@@ -99,6 +99,11 @@ public:
         original is located, keeps the playhead and leaves the transport paused. */
     void setSong (const std::optional<OpenSong>& song);
 
+    /** The original of the loaded song, opened with originalPending, was found or is missing. The stems
+        stay usable while a found one is checked; it then joins at the current position, and playback
+        continues. */
+    void originalResolved (const OpenSong& song);
+
     /** Releases every file of `key` before it is deleted from the cache. */
     void releaseSong (const juce::String& key);
 
@@ -123,6 +128,7 @@ private:
     void announce();
     void startPreparing (const OpenSong& song, std::int64_t keepFrame);
     void preparingFinished (std::shared_ptr<Prepared> prepared);
+    void checkLateOriginal();
     void loadWhenPossible();
     void cancelPreparing();
 
@@ -138,7 +144,8 @@ private:
     bool engineHasSong = false;
     bool startedSinceLoad = false;
     std::int64_t resumeFrame = 0;
-    std::shared_ptr<Prepared> waiting; // prepared, but no device to load it into yet
+    std::optional<OpenSong> lateOriginal; // the song with its original found late, until it is checked
+    std::shared_ptr<Prepared> waiting;    // prepared, but no device to load it into yet
 
     std::unique_ptr<AsyncTask<std::shared_ptr<Prepared>>> task;
     std::shared_ptr<std::atomic<bool>> cancelFlag;

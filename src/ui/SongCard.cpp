@@ -56,6 +56,8 @@ SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
 
     if (originalAvailable)
         rows.push_back ({ "ORIGINAL", original.getFullPathName() });
+    else if (song.originalPending)
+        rows.push_back ({ "ORIGINAL", "Looking for " + metadata.source.fileName + "..." });
     else
         rows.push_back ({ "ORIGINAL", "Unavailable. " + song.originalNote, true });
 

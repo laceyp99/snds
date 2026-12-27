@@ -185,6 +185,20 @@ MainComponent::MainComponent (WorkerLocation location,
             refreshSongCard();         // a Locate that just passed: an open card shows the original
         };
 
+        session->onOriginalResolved = [this] (const OpenSong& song)
+        {
+            if (song.originalAvailable)
+                recordRecent (song);
+
+            songPanel.updateOriginal (song);
+
+            if (playback != nullptr)
+                playback->originalResolved (song);
+
+            refreshLibrary();
+            refreshSongCard();
+        };
+
         session->onSongClosed = [this]
         {
             songPanel.setSong (std::nullopt);

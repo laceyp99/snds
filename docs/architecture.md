@@ -95,7 +95,25 @@ Opening a package never needs the original. `OpenSong::originalAvailable` is tru
 is found (the file just imported, a remembered location, or `source.path`) and still has the
 recorded size; otherwise the song opens with the stems usable, Original A/B marked unavailable,
 and `Locate Original...`. `locateOriginal` accepts a file only when its size and SHA-256 match the
-cache key. `Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
+cache key.
+
+The original can be on a network share that no longer answers (Windows takes about 21 seconds to give
+up), so it is looked for on a background thread, never on the message thread:
+
+```text
+openEntry -> start the lookup -> wait at most 20 ms for it
+   answered in time -> onSongOpened with the original available or missing (a normal disk)
+   not yet          -> onSongOpened with originalPending: the stems load, the original is "checking"
+                       -> later: onOriginalResolved, available or missing
+```
+
+The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the thread, and
+its answer is dropped. Opening another song, closing the song, locating the original by hand and
+quitting all abandon it. `PlaybackController::originalResolved` checks an original that was found late
+in the background while the stems stay playable, then adds it at the current playhead without touching
+the mix; if the song is playing it carries on.
+
+`Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
 
 The UI (`ui/ImportPanel`, `ui/SongPanel`, `ui/ArtworkConfirmationPanel`) displays
 `SessionStatus` / `OpenSong` and forwards user actions; it holds no flow logic.

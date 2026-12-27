@@ -61,6 +61,7 @@ public:
         runCancellation();
         runRejections();
         runMissingOriginal();
+        runSlowOriginalLookup();
         runDestruction();
     }
 
@@ -120,6 +121,12 @@ private:
 
             session->provideArtwork (makeFallbackChoice (file.getFileName()));
             return queue.pumpUntil ([&] { return ! session->status().isBusy(); }, 60000);
+        }
+
+        /** The original of the open song was looked for: at once on a quick disk, else a moment later. */
+        bool originalSettled()
+        {
+            return queue.pumpUntil ([&] { return session->openSong() && ! session->openSong()->originalPending; });
         }
 
         juce::File jobFolder() const { return paths.jobsDirectory(); }
@@ -209,7 +216,7 @@ private:
 
         if (opened)
         {
-            expect (opened->originalAvailable);
+            expect (rig.originalSettled() && opened->originalAvailable);
             expect (opened->originalFile == wav);
             expectEquals (opened->song().worker.device, juce::String ("cuda"));
             expect (! opened->bpmIsDefault());
@@ -243,7 +250,7 @@ private:
         expectEquals (rig.opens, 2);
         expect (! rig.sawState (State::awaitingArtwork));
         expect (! rig.sawState (State::preparing));
-        expect (rig.session->openSong().has_value() && rig.session->openSong()->originalAvailable);
+        expect (rig.originalSettled() && rig.session->openSong()->originalAvailable);
         expect (! rig.session->status().justPrepared, "a library open is not announced as new");
         expect (rig.session->status().detail.contains ("already prepared"), rig.session->status().detail);
 
@@ -488,7 +495,7 @@ private:
             return;
 
         expect (rig.session->openSong()->entry.isPlayable());
-        expect (! rig.session->openSong()->originalAvailable);
+        expect (rig.originalSettled() && ! rig.session->openSong()->originalAvailable);
         expect (rig.session->openSong()->originalNote.contains ("not found"), rig.session->openSong()->originalNote);
 
         // A file with the same length but other content: refused after hashing.
@@ -521,12 +528,138 @@ private:
         expect (reloaded.find (key).has_value() && *reloaded.find (key) == moved);
         reopen();
         rig.session->openCached (key);
-        expect (rig.session->openSong() && rig.session->openSong()->originalAvailable);
+        expect (rig.originalSettled() && rig.session->openSong()->originalAvailable);
 
         beginTest ("A cache entry that is gone or unusable cannot be opened");
         rig.session->openCached ("0000-1");
         expect (rig.session->status().state == State::failed);
         expectEquals (rig.session->status().failureCode, juce::String ("cache_missing"));
+    }
+
+    //==========================================================================
+    void runSlowOriginalLookup()
+    {
+        beginTest ("Setup: two prepared songs");
+        Rig rig (*this, "publish");
+        const auto first = writeWav (workRoot.child ("music\\slow first.wav"), 210.0);
+        const auto second = writeWav (workRoot.child ("music\\slow second.wav"), 215.0);
+        expect (rig.importAndPrepare (first));
+        const auto firstKey = rig.session->openSong()->entry.key;
+        expect (rig.importAndPrepare (second));
+        const auto secondKey = rig.session->openSong()->entry.key;
+        expect (rig.originalSettled());
+
+        std::vector<OpenSong> resolved;
+
+        // A session whose lookups hang until `lookup` is released.
+        const auto restart = [&] (const test::HeldLookup& lookup)
+        {
+            resolved.clear();
+            rig.opens = 0;
+            rig.environment.originalSize = lookup.function();
+            rig.session = std::make_unique<SongSession> (rig.environment);
+            rig.session->onSongOpened = [&rig] (const OpenSong&) { ++rig.opens; };
+            rig.session->onOriginalResolved = [&resolved] (const OpenSong& song) { resolved.push_back (song); };
+        };
+        const auto promptly = [this] (const juce::String& what, const std::function<void()>& action)
+        {
+            const auto before = juce::Time::getMillisecondCounterHiRes();
+            action();
+            expect (juce::Time::getMillisecondCounterHiRes() - before < 2000.0, what + " does not wait for the lookup");
+        };
+        const auto expectNothingMore = [&]
+        {
+            rig.queue.pumpUntil ([] { return false; }, 100);
+            expect (resolved.empty(), "the stale answer is dropped");
+        };
+
+        beginTest ("A song opens while its original is still being looked for; found late, it is announced once");
+        {
+            test::HeldLookup lookup;
+            restart (lookup);
+            promptly ("opening", [&] { rig.session->openCached (firstKey); });
+            expectEquals (rig.opens, 1);
+            const auto& song = rig.session->openSong();
+            expect (song && song->originalPending && ! song->originalAvailable && ! song->originalMissing());
+            expect (rig.session->status().state == State::idle);
+            expect (! rig.session->status().detail.contains ("not found"), rig.session->status().detail);
+
+            lookup.release();
+            expect (rig.originalSettled());
+            expect (song->originalAvailable && song->originalFile == first);
+            expectEquals (static_cast<int> (resolved.size()), 1);
+            expectEquals (rig.opens, 1, "the song is not opened again");
+        }
+
+        beginTest ("An original found missing late is reported with its note");
+        {
+            const auto away = workRoot.child ("elsewhere\\slow first.wav");
+            away.getParentDirectory().createDirectory();
+            expect (first.moveFileTo (away));
+
+            test::HeldLookup lookup;
+            restart (lookup);
+            rig.session->openCached (firstKey);
+            lookup.release();
+            expect (rig.originalSettled());
+            expect (rig.session->openSong()->originalMissing());
+            expectEquals (static_cast<int> (resolved.size()), 1);
+            expect (resolved.front().originalNote.contains ("not found"), resolved.front().originalNote);
+            expect (rig.session->status().detail.contains ("not found"), rig.session->status().detail);
+            expect (away.moveFileTo (first));
+        }
+
+        beginTest ("Opening another song during a lookup is immediate and drops the first answer");
+        {
+            test::HeldLookup slow;
+            restart (slow);
+            rig.session->openCached (firstKey);
+            promptly ("switching", [&] { rig.session->openCached (secondKey); });
+            slow.release();
+            expect (rig.originalSettled());
+            rig.queue.pumpUntil ([] { return false; }, 100);
+            expectEquals (static_cast<int> (resolved.size()), 1);
+            expectEquals (resolved.front().entry.key, secondKey);
+            expect (rig.session->openSong()->originalFile == second);
+        }
+
+        beginTest ("Closing the song, or destroying the session, during a lookup is immediate and drops the answer");
+        for (const bool destroy : { true, false })
+        {
+            test::HeldLookup lookup;
+            restart (lookup);
+            rig.session->openCached (secondKey);
+            promptly (destroy ? "destroying" : "closing",
+                      [&]
+                      {
+                          if (destroy)
+                              rig.session.reset();
+                          else
+                              rig.session->closeSong();
+                      });
+
+            if (! destroy)
+                expect (rig.cache.deleteEntry (secondKey).wasOk(), "its cache entry can be deleted meanwhile");
+
+            lookup.release();
+            expectNothingMore();
+        }
+
+        beginTest ("An original located by hand wins over a lookup that answers later");
+        {
+            const auto copy = workRoot.child ("elsewhere\\my copy.wav");
+            expect (first.copyFileTo (copy));
+
+            test::HeldLookup lookup;
+            restart (lookup);
+            rig.session->openCached (firstKey);
+            rig.session->locateOriginal (copy);
+            expect (rig.queue.pumpUntil ([&] { return rig.session->openSong()->originalAvailable; }));
+            lookup.release();
+            expectNothingMore();
+            expect (rig.session->openSong()->originalFile == copy);
+            expect (! rig.session->openSong()->originalPending);
+        }
     }
 
     //==========================================================================

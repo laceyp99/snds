@@ -154,6 +154,7 @@ public:
         testRelease();
         testClosingFreesFiles();
         testReloadKeepsPosition();
+        testOriginalResolvedLate();
         testWaitsForDevice();
         testNewestSongWins();
         testCancelPreparing();
@@ -416,6 +417,51 @@ private:
         expect (rig.engine.hasOriginal() && ! rig.engine.isPlaying());
     }
 
+    void testOriginalResolvedLate()
+    {
+        beginTest ("PlaybackController: a song plays while its original is looked for; a late answer settles A/B");
+        Package package;
+        auto pending = package.open (false);
+        pending.originalPending = true;
+        pending.originalNote = {};
+
+        // The answer can come after the stems are ready, or while they are still being opened.
+        for (const bool stemsFirst : { true, false })
+            for (const bool found : { true, false })
+            {
+                Rig rig;
+                rig.controller.setSong (pending);
+                expect (rig.controller.view().original.kind == OriginalAvailability::Kind::checking);
+
+                if (stemsFirst)
+                {
+                    expect (rig.pumpUntilState (PlaybackState::ready));
+                    expect (rig.controller.view().original.kind == OriginalAvailability::Kind::checking,
+                            "not reported missing before that is known");
+                    expect (rig.controller.view().canPlay());
+                }
+
+                rig.controller.originalResolved (package.open (found));
+                expect (rig.queue.pumpUntil (
+                    [&]
+                    {
+                        const auto view = rig.controller.view();
+                        return view.state == PlaybackState::ready
+                            && view.original.kind != OriginalAvailability::Kind::checking;
+                    }));
+                const auto original = rig.controller.view().original;
+                expect (original.isAvailable() == found && rig.engine.hasOriginal() == found);
+                expect (found || original.reason.contains ("not found"), original.reason);
+                expect (found || TransportBar::describeOriginal (original).contains ("Locate"));
+            }
+
+        Rig rig;
+        rig.controller.setSong (pending);
+        rig.controller.setSong (std::nullopt);
+        rig.controller.originalResolved (package.open());
+        expect (rig.controller.view().state == PlaybackState::unloaded, "an answer for a closed song is ignored");
+    }
+
     void testWaitsForDevice()
     {
         beginTest ("PlaybackController: a song prepared before any audio device exists loads when one starts");
@@ -610,6 +656,7 @@ public:
         testNewSongStartsFromDefaults();
         testReopeningStartsOver();
         testLocatingKeepsTheMix();
+        testLateOriginalKeepsPlaying();
         testNothingIsPersisted();
     }
 
@@ -680,6 +727,32 @@ private:
         expect (rig.queue.pumpUntil ([&] { return rig.controller.view().original.isAvailable(); }));
         expect (rig.pumpUntilState (PlaybackState::paused));
         expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()), static_cast<juce::int64> (position));
+        expectEquals (rig.mix.parameters().get (dsp::parameterIndex (dsp::Stem::drums, dsp::StemControl::mute)), 1.0f);
+    }
+
+    void testLateOriginalKeepsPlaying()
+    {
+        beginTest ("EphemeralMix: an original found while the song plays joins it: same playhead, mix and playback");
+        Package package;
+        MixRig rig;
+        auto pending = package.open (false);
+        pending.originalPending = true;
+        rig.controller.setSong (pending);
+        expect (rig.pumpUntilState (PlaybackState::ready));
+        rig.controller.seekToFraction (0.25);
+        disturbMix (rig.mix.parameters());
+        rig.controller.play();
+        renderOffline (rig.engine, 5000, 512);
+
+        rig.controller.originalResolved (package.open (true));
+        expect (rig.controller.view().state == PlaybackState::playing, "still playing while the original is checked");
+        renderOffline (rig.engine, 5000, 512);
+        const auto position = rig.engine.getPositionFrames();
+        expect (rig.queue.pumpUntil ([&] { return rig.controller.view().original.isAvailable(); }));
+
+        expect (rig.engine.isPlaying() && rig.engine.hasOriginal());
+        expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()), static_cast<juce::int64> (position));
+        expectEquals (rig.mix.parameters().get (dsp::parameterIndex (dsp::GlobalControl::masterGain)), -4.0f);
         expectEquals (rig.mix.parameters().get (dsp::parameterIndex (dsp::Stem::drums, dsp::StemControl::mute)), 1.0f);
     }
 
