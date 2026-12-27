@@ -4,9 +4,11 @@
 #include "PlaybackTestKit.h"
 #include "audio/PlaybackEngine.h"
 
+#include <array>
 #include <atomic>
 #include <cmath>
 #include <memory>
+#include <numeric>
 #include <thread>
 #include <utility>
 #include <vector>
@@ -18,13 +20,65 @@ namespace
 using namespace snds::audio;
 using namespace snds::test;
 
-// The device runs at the song's rate, so the output is the song's own samples and can be predicted.
 constexpr int rate = 44100;
 constexpr int chunk = 256;          // PlaybackConfig::chunkFrames
 constexpr int seam = 221;           // the 5 ms dip at each side of the loop seam
 constexpr int fade = 1323;          // the 30 ms Original / Stem Mix crossfade
 constexpr int safeReadAhead = 4410; // smallConfig()
-const int ramp = rampFrames (rate);
+
+/** What reaches a device that runs at the song's rate (the song's own samples) or faster (converted). The
+    reference converter is computed in double precision straight from the filter's definition in Resampler.cpp:
+    a Kaiser-windowed sinc, normalised for every phase. */
+struct Output
+{
+    explicit Output (int rateToUse)
+        : deviceRate (rateToUse),
+          ramp (rampFrames (rateToUse))
+    {
+        const auto divisor = std::gcd (rate, deviceRate);
+        up = deviceRate / divisor;
+        down = rate / divisor;
+
+        if (up == down)
+            return;
+
+        constexpr double cutoff = 0.929;
+        constexpr double beta = 9.0;
+        halfWidth = static_cast<int> (std::ceil (40.0 / cutoff));
+
+        for (int phase = 0; phase < up; ++phase)
+        {
+            double sum = 0.0;
+
+            for (int tap = 1 - halfWidth; tap <= halfWidth; ++tap)
+            {
+                const auto x = std::abs ((static_cast<double> (phase) / up - tap) * cutoff);
+                const auto angle = juce::MathConstants<double>::pi * x;
+                const auto r = x / 40.0;
+                weights.push_back (r >= 1.0 ? 0.0
+                                            : (x == 0.0 ? 1.0 : std::sin (angle) / angle)
+                                                  * std::cyl_bessel_i (0.0, beta * std::sqrt (1.0 - r * r)));
+                sum += weights.back();
+            }
+
+            for (auto i = weights.size() - static_cast<size_t> (2 * halfWidth); i < weights.size(); ++i)
+                weights[i] /= sum;
+        }
+    }
+
+    /** The song frame, counted from the last seek, that output `n` lies in. */
+    std::int64_t frameOf (std::int64_t n) const { return n * down / up; }
+
+    /** The table in Resampler.cpp is linear between points 1/512 apart, which is off by at most
+        (1/512)^2 / 8 * pi^2 / 3 = 1.6e-6 per tap. Over 88 taps of samples below 0.5 that is 7e-5 at worst. One
+        frame out of place changes the markers by 7e-4 or more. */
+    float tolerance() const { return up == down ? 1.0e-6f : 7.0e-5f; }
+
+    int deviceRate, ramp;
+    int up = 1, down = 1; // device frames per song frames
+    int halfWidth = 0;    // how far ahead of the output the converter reads
+    std::vector<double> weights;
+};
 
 PlaybackConfig smallConfig()
 {
@@ -90,6 +144,14 @@ struct Conditions
     bool originalWanted = false;
     bool stemsArrived = true;
     bool originalArrived = true;
+    const Output* output = nullptr;
+};
+
+/** How far the engine's output was from a model's. Not part of its state. */
+struct Error
+{
+    float largest = 0.0f;
+    bool operator== (const Error&) const { return true; }
 };
 
 /** One possible state of a correct engine: the transport, one sample at a time. */
@@ -97,10 +159,11 @@ struct Model
 {
     std::int64_t next = 0;    // song frame the next chunk starts at
     std::int64_t start = 0;   // song frame of the last seek
-    std::int64_t emitted = 0; // frames heard since then
+    std::int64_t emitted = 0; // device frames heard since then
+    std::int64_t taken = 0;   // song frames taken since then
     std::int64_t waitingSeek = -1;
     std::int64_t position = 0;
-    int gain = 0;         // 0 silent .. ramp
+    int gain = 0;         // 0 silent .. Output::ramp
     int blend = 0;        // 0 stem mix .. fade original
     int sinceWrap = seam; // frames since the loop seam
     int underruns = 0;
@@ -109,20 +172,21 @@ struct Model
     bool ready = false;
     bool ending = false;
     bool atEnd = false;
-    bool saysEnded = false;       // hasReachedEnd(): a restart of the device leaves it standing
-    std::vector<Frame> chunkLeft; // the rest of the last chunk
+    Error error;
+    bool saysEnded = false;    // hasReachedEnd(): a restart of the device leaves it standing
+    std::vector<Frame> recent; // the last frames taken that may still be heard
 
     bool operator== (const Model&) const = default;
 
     void jumpTo (std::int64_t frame)
     {
         next = start = position = frame;
-        emitted = 0;
+        emitted = taken = 0;
         gain = 0;
         sinceWrap = seam;
         adopted = ready = ending = atEnd = false;
         waitingSeek = -1;
-        chunkLeft.clear();
+        recent.clear();
     }
 
     void seek (std::int64_t frame)
@@ -171,10 +235,61 @@ struct Model
                 dip *= static_cast<float> (sinceWrap + 1) / seam;
 
             sinceWrap = std::min (seam, sinceWrap + 1);
-            chunkLeft.push_back ({ frame.left * dip, frame.right * dip });
+            recent.push_back ({ frame.left * dip, frame.right * dip });
         }
 
         next += count;
+        taken += count;
+    }
+
+    /** The next output lies exactly on a song frame and needs one more only by its position, not its sound (that
+        frame's weight is 0). The engine adds up its position in floating point, so it may go on or not. */
+    bool isUndecided (const Output& output) const
+    {
+        return ! ending && output.halfWidth > 0 && emitted * output.down % output.up == 0
+            && output.frameOf (emitted) + output.halfWidth == taken;
+    }
+
+    /** Whether the next output needs no further chunk. */
+    bool canEmit (const Output& output) const
+    {
+        return ending ? emitted * output.down < taken * output.up : output.frameOf (emitted) + output.halfWidth < taken;
+    }
+
+    Frame emit (const Output& output)
+    {
+        const auto first = taken - static_cast<std::int64_t> (recent.size());
+        const auto at = [&] (std::int64_t frame)
+        { return frame < first || frame >= taken ? Frame {} : recent[static_cast<size_t> (frame - first)]; };
+        const auto centre = output.frameOf (emitted);
+
+        if (output.up == output.down)
+        {
+            ++emitted;
+            return at (centre);
+        }
+
+        const auto* weight = output.weights.data() + (emitted * output.down % output.up) * 2 * output.halfWidth;
+        double left = 0.0, right = 0.0;
+
+        for (auto frame = centre - output.halfWidth + 1; frame <= centre + output.halfWidth; ++frame, ++weight)
+        {
+            const auto sample = at (frame);
+            left += *weight * sample.left;
+            right += *weight * sample.right;
+        }
+
+        ++emitted;
+        return { static_cast<float> (left), static_cast<float> (right) };
+    }
+
+    void forget (const Output& output)
+    {
+        const auto first = taken - static_cast<std::int64_t> (recent.size());
+        const auto heard = std::min (taken, output.frameOf (emitted) - output.halfWidth);
+
+        if (heard > first)
+            recent.erase (recent.begin(), recent.begin() + (heard - first));
     }
 
     void finishBlock (const Conditions& now)
@@ -187,7 +302,7 @@ struct Model
 
         if (adopted && waitingSeek < 0)
         {
-            const auto raw = start + emitted;
+            const auto raw = start + now.output->frameOf (emitted);
             position = atEnd ? now.length : raw % now.length;
 
             if (position == 0 && raw > 0 && ! now.looping)
@@ -230,16 +345,31 @@ public:
         models.clear();
 
         for (auto& model : after)
-            if (model.position == engine.getPositionFrames() && model.playing == engine.isPlaying()
-                && model.saysEnded == engine.hasReachedEnd() && model.underruns == engine.getUnderrunCount()
-                && (model.gain > 0) == engine.isAudible()
-                && std::find (models.begin(), models.end(), model) == models.end())
-                models.push_back (std::move (model));
+        {
+            if (model.position != engine.getPositionFrames() || model.playing != engine.isPlaying()
+                || model.saysEnded != engine.hasReachedEnd() || model.underruns != engine.getUnderrunCount()
+                || (model.gain > 0) != engine.isAudible()
+                || (engine.isStemMixStandingIn() && ! (model.gain > 0 && model.blend == 0 && now.originalWanted)))
+                continue;
 
-        return ! models.empty() && models.size() < 100;
+            if (const auto same = std::find (models.begin(), models.end(), model); same == models.end())
+                models.push_back (std::move (model));
+            else
+                same->error.largest = std::min (same->error.largest, model.error.largest);
+        }
+
+        if (models.empty())
+            return false;
+
+        largestError = std::min_element (models.begin(),
+                                         models.end(),
+                                         [] (auto& a, auto& b) { return a.error.largest < b.error.largest; })
+                           ->error.largest;
+        return models.size() < 100;
     }
 
     // How often each situation really came up.
+    float largestError = 0.0f;
     std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0;
 
 private:
@@ -247,6 +377,7 @@ private:
     {
         Model model;
         int produced = 0;
+        bool goesOn = false; // where that is undecided
     };
 
     void render (Model model,
@@ -274,7 +405,8 @@ private:
             after.push_back (std::move (done));
         };
 
-        const int target = model.playing && model.waitingSeek < 0 ? ramp : 0;
+        const auto& output = *now.output;
+        const int target = model.playing && model.waitingSeek < 0 ? output.ramp : 0;
 
         if (model.gain == 0 && target == 0)
             return finish (std::move (model), 0);
@@ -300,39 +432,42 @@ private:
         }
 
         const int limit = target == 0 ? std::min (numFrames, model.gain) : numFrames;
-        std::vector<Branch> open { { std::move (model), 0 } };
+        std::vector<Branch> open { { std::move (model) } };
 
         while (! open.empty())
         {
-            auto [state, produced] = std::move (open.back());
+            auto [state, produced, goesOn] = std::move (open.back());
             open.pop_back();
 
-            // Play what is left of the last chunk.
-            const auto count = std::min (static_cast<int> (state.chunkLeft.size()), limit - produced);
+            // Play what the frames taken so far allow.
             bool matches = true;
+            int count = 0;
 
-            for (int i = 0; i < count && matches; ++i)
+            for (; produced < limit && matches && (state.canEmit (output) || std::exchange (goesOn, false));
+                 ++count, ++produced)
             {
                 if (state.gain < target)
                     ++state.gain;
 
-                const auto gain = static_cast<float> (state.gain) / static_cast<float> (ramp);
+                const auto gain = static_cast<float> (state.gain) / static_cast<float> (output.ramp);
 
                 if (state.gain > target)
                     --state.gain;
 
-                const auto& expected = state.chunkLeft[static_cast<size_t> (i)];
-                const auto at = static_cast<size_t> (produced + i);
-                matches = std::abs (left[at] - gain * expected.left) < 1.0e-6f
-                       && std::abs (right[at] - gain * expected.right) < 1.0e-6f;
+                const auto expected = state.emit (output);
+                const auto at = static_cast<size_t> (produced);
+                const auto error =
+                    std::max (std::abs (left[at] - gain * expected.left), std::abs (right[at] - gain * expected.right));
+                matches = error < output.tolerance();
+
+                if (matches)
+                    state.error.largest = std::max (state.error.largest, error);
             }
 
             if (! matches)
                 continue;
 
-            state.chunkLeft.erase (state.chunkLeft.begin(), state.chunkLeft.begin() + count);
-            state.emitted += count;
-            produced += count;
+            state.forget (output);
             soundingFrames += count;
             blendedFrames += state.blend > 0 && state.blend < fade ? count : 0;
 
@@ -341,6 +476,9 @@ private:
                 finish (std::move (state), produced);
                 continue;
             }
+
+            if (state.isUndecided (output))
+                open.push_back ({ state, produced, true });
 
             if (state.next >= now.length)
             {
@@ -352,6 +490,12 @@ private:
 
             if (state.ending)
             {
+                if (state.canEmit (output))
+                {
+                    open.push_back ({ std::move (state), produced }); // what the converter still holds
+                    continue;
+                }
+
                 state.atEnd = true;
                 finish (std::move (state), produced);
                 continue;
@@ -396,8 +540,8 @@ public:
 
     void runTest() override
     {
-        beginTest ("EngineModel: under random control, stalls and slow reads, every sample and position is one a "
-                   "correct engine could give");
+        beginTest ("EngineModel: under random control, stalls and slow reads, at 44.1, 48 and 96 kHz, every sample "
+                   "and position is one a correct engine could give");
 
         // SNDS_MODEL_SEEDS=<first>-<last> runs other seeds, for example to repeat one that failed.
         const auto chosen = juce::SystemStats::getEnvironmentVariable ("SNDS_MODEL_SEEDS", {});
@@ -416,7 +560,8 @@ public:
         logMessage (juce::String (last - first + 1) + " seeds: " + juce::String (sounding / rate) + " s of sound, "
                     + juce::String (blended) + " crossfaded frames, " + juce::String (waits) + " waiting blocks, "
                     + juce::String (kept) + " chunks of stem mix while the original was behind, "
-                    + juce::String (underruns) + " underruns");
+                    + juce::String (underruns) + " underruns; largest difference "
+                    + juce::String (largestError * 1.0e6f, 1) + "e-6");
 
         if (chosen.isEmpty())
             expect (blended > 0 && waits > 0 && kept > 0 && underruns > 0, "the run covered what it is for");
@@ -546,7 +691,7 @@ private:
             const auto rendered = renderOffline (engine, 8000, 480);
             bool exact = ! rendered.timedOut;
 
-            for (int i = ramp; i < 8000 && exact; ++i)
+            for (int i = rampFrames (rate); i < 8000 && exact; ++i)
                 exact = rendered.left[static_cast<size_t> (i)]
                      == (original ? originalMarker (20000 + i, 0) : expectedUnitySum (20000 + i, 0));
 
@@ -577,8 +722,11 @@ private:
         const auto stems = std::make_shared<Storage>();
         auto original = std::make_shared<Storage>();
         PlaybackEngine engine (smallConfig());
-        engine.prepare (rate, 1024);
+        const auto& output = outputs[static_cast<size_t> (seed) % outputs.size()];
+        const auto toDevice = [&] (int songFrames) { return songFrames * output.up / output.down + 1; };
+        engine.prepare (output.deviceRate, 1024);
         Conditions now;
+        now.output = &output;
         bool attached = false;
         std::vector<std::shared_ptr<Storage>> abandoned;
 
@@ -627,7 +775,7 @@ private:
             for (int block = 0; block < blocks && problem.isEmpty(); ++block)
             {
                 // Beyond this much, anything the engine needs in the block has certainly arrived.
-                const auto needed = safeReadAhead + numFrames + 2 * chunk;
+                const auto needed = toDevice (safeReadAhead + 2 * chunk + output.halfWidth) + numFrames;
                 now.stemsArrived = arrives (engine, needed, false, ! stems->stalled);
 
                 if (! now.stemsArrived && ! stems->stalled)
@@ -642,9 +790,9 @@ private:
                 // An original that was behind is moved up to the playhead by a block, so only read-ahead that
                 // is still there after one is known to be of the right frames.
                 now.originalArrived = readAhead && originalCurrent;
-                originalCurrent =
-                    readAhead
-                    && (originalCurrent || (numFrames >= 2 * chunk && now.stemsArrived && engine.isPlaying()));
+                originalCurrent = readAhead
+                               && (originalCurrent
+                                   || (numFrames >= toDevice (2 * chunk) && now.stemsArrived && engine.isPlaying()));
 
                 const auto before = engine.getPositionFrames();
                 float* channels[2] = { left.data(), right.data() };
@@ -742,7 +890,7 @@ private:
                 case 19:
                     note ("device-restart");
                     engine.deviceStopped();
-                    engine.prepare (rate, 1024);
+                    engine.prepare (output.deviceRate, 1024);
                     oracle.apply (
                         [] (Model& model)
                         {
@@ -796,7 +944,8 @@ private:
         for (auto& storage : abandoned)
             storage->stalled = false;
 
-        sounding += oracle.soundingFrames;
+        largestError = std::max (largestError, oracle.largestError);
+        sounding += oracle.soundingFrames * output.down / output.up;
         blended += oracle.blendedFrames;
         waits += oracle.blocksWaiting;
         kept += oracle.mixKept;
@@ -804,6 +953,8 @@ private:
         return problem.isEmpty() ? problem : problem + "; last:" + history;
     }
 
+    const std::array<Output, 3> outputs { Output (rate), Output (48000), Output (96000) }; // taken in turn
+    float largestError = 0.0f;
     std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, underruns = 0;
 };
 

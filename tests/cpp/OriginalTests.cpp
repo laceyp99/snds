@@ -530,6 +530,7 @@ public:
         testChoosingAStalledOriginal();
         testStallWhileHeard();
         testUnloadDuringStall();
+        testShareDrops();
     }
 
 private:
@@ -1203,6 +1204,193 @@ private:
             expectEquals (CountedSource::alive.load(), 0, "and it is closed when the read returns");
             gate->reset();
         }
+    }
+
+    /** What a network share does: answers, hangs, or fails every read. */
+    enum class Share
+    {
+        up,
+        hanging,
+        failing
+    };
+
+    struct SharedSource final : FrameSource
+    {
+        SharedSource (std::int64_t frames, std::shared_ptr<std::atomic<Share>> shareToUse)
+            : length (frames),
+              share (std::move (shareToUse))
+        {
+        }
+
+        int getSampleRate() const noexcept override { return rate; }
+        std::int64_t getLengthInFrames() const noexcept override { return length; }
+
+        bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+        {
+            while (*share == Share::hanging)
+                juce::Thread::sleep (1);
+
+            const auto scale = *share == Share::failing ? 0.0f : 0.5f;
+
+            for (int c = 0; c < 2; ++c)
+                for (int i = 0; i < numFrames; ++i)
+                    destination[c][i] = scale * expectedUnitySum (startFrame + i, c);
+
+            return scale > 0.0f;
+        }
+
+        const std::int64_t length;
+        const std::shared_ptr<std::atomic<Share>> share;
+    };
+
+    void testShareDrops()
+    {
+        beginTest ("OriginalAB: the original's share dropping out at any time, and coming back, never leaves a wrong "
+                   "sample, a stuck transport or a slow close");
+        constexpr std::int64_t songLength = rate * 60;
+        constexpr int block = 512;
+        PlaybackConfig config;
+        config.ioChunkFrames = 1024;
+        config.readAheadSeconds = 0.4;
+        config.safeReadAheadSeconds = 0.1;
+        PlaybackEngine engine (config);
+        engine.prepare (44100.0, block);
+        std::shared_ptr<std::atomic<Share>> share;
+        std::vector<std::shared_ptr<std::atomic<Share>>> shares;
+        double slowestClose = 0.0;
+
+        const auto load = [&]
+        {
+            share = std::make_shared<std::atomic<Share>> (Share::up);
+            shares.push_back (share);
+            auto sources = makeMarkerSources (rate, songLength);
+            sources.original = std::make_unique<SharedSource> (songLength, share);
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+            expect (engine.load (std::move (sources)));
+            slowestClose = std::max (slowestClose, juce::Time::getMillisecondCounterHiRes() - start);
+        };
+
+        load();
+        juce::Random random (41);
+        juce::String problem;
+        int stoodIn = 0, silenced = 0, waited = 0;
+        bool mayHoldFailures = false;
+        std::vector<float> scratch (block);
+        float* scratchChannels[2] = { scratch.data(), scratch.data() };
+
+        for (int round = 0; round < workload (40, 1500) && problem.isEmpty(); ++round)
+        {
+            bool wantsOriginal = random.nextBool();
+            int rampLeft = 0;  // frames in which the sound may fade in
+            int blendLeft = 0; // frames in which it may be the other mix, or between the two
+
+            const auto run = [&] (int blocks)
+            {
+                for (int i = 0; i < blocks && problem.isEmpty(); ++i)
+                {
+                    const auto deadline = juce::Time::getMillisecondCounter() + 20000;
+
+                    while (! engine.waitForReadAhead (block, -1, *share == Share::up))
+                    {
+                        if (juce::Time::getMillisecondCounter() > deadline)
+                        {
+                            problem = "the streams stopped being read";
+                            return;
+                        }
+
+                        juce::Thread::yield();
+                    }
+
+                    const auto from = engine.getPositionFrames();
+                    std::vector<float> left (block), right (block);
+                    float* channels[2] = { left.data(), right.data() };
+                    engine.process (channels, 2, block);
+                    const auto played = static_cast<int> (engine.getPositionFrames() - from);
+
+                    if (engine.isStemMixStandingIn())
+                    {
+                        ++stoodIn;
+                        blendLeft = 1323 + 2 * block;
+                    }
+
+                    for (int k = 0; k < block && problem.isEmpty(); ++k)
+                    {
+                        const auto sample = left[static_cast<size_t> (k)];
+                        const auto stems = expectedUnitySum (from + k, 0);
+                        const auto exact = wantsOriginal ? 0.5f * stems : stems;
+                        const bool mayBeSilent = rampLeft > 0 || (mayHoldFailures && (wantsOriginal || blendLeft > 0));
+                        const auto lowest = mayBeSilent ? 0.0f : blendLeft > 0 ? 0.5f * stems : exact;
+                        const auto highest = blendLeft > 0 ? stems : exact;
+
+                        if (k >= played ? sample != 0.0f : (sample < lowest || sample > highest))
+                            problem = "round " + juce::String (round) + ", song frame " + juce::String (from + k) + ": "
+                                    + juce::String (sample, 6) + " instead of " + juce::String (exact, 6);
+
+                        if (k < played)
+                        {
+                            rampLeft = std::max (0, rampLeft - 1);
+                            blendLeft = std::max (0, blendLeft - 1);
+                            silenced += sample == 0.0f ? 1 : 0;
+                        }
+                    }
+
+                    if (played < block)
+                    {
+                        rampLeft = ramp;
+                        ++waited;
+
+                        if (! wantsOriginal && blendLeft == 0) // a crossfade still needs the original
+                            problem = "the stem mix was held up";
+                    }
+                }
+            };
+
+            mayHoldFailures = false;
+            engine.setOriginalSelected (wantsOriginal);
+            engine.pause();
+            engine.process (scratchChannels, 2, block);
+            engine.seek (random.nextInt (static_cast<int> (songLength / 2)));
+            engine.play();
+            rampLeft = ramp;
+            run (random.nextInt (40));
+
+            *share = random.nextBool() ? Share::hanging : Share::failing;
+            mayHoldFailures = *share == Share::failing; // failed reads sound as silence
+            run (random.nextInt (120));
+
+            if (random.nextInt (3) == 0)
+            {
+                wantsOriginal = ! wantsOriginal; // the listener tries the other one
+                engine.setOriginalSelected (wantsOriginal);
+                blendLeft = 1323 + 2 * block;
+                run (random.nextInt (40));
+            }
+
+            if (round % 8 == 7)
+            {
+                load(); // another song is opened while the share is away
+                continue;
+            }
+
+            // What failed to be read may still be in the 0.4 s of read-ahead. After that every sample is right.
+            *share = Share::up;
+            run (40);
+            mayHoldFailures = false;
+            blendLeft = 0;
+            run (10);
+
+            if (problem.isEmpty() && (! engine.isPlaying() || engine.isBuffering() || engine.isStemMixStandingIn()))
+                problem = "round " + juce::String (round) + ": the transport is stuck";
+        }
+
+        for (auto& each : shares)
+            *each = Share::up;
+
+        expect (problem.isEmpty(), problem);
+        expect (stoodIn > 0 && waited > 0 && silenced > 0, "the run covered what it is for");
+        expect (slowestClose < 1000.0, juce::String (slowestClose) + " ms");
+        logMessage (juce::String (stoodIn) + " blocks of stems in place of the original, " + juce::String (waited)
+                    + " blocks of waiting, slowest close " + juce::String (slowestClose, 1) + " ms");
     }
 };
 
