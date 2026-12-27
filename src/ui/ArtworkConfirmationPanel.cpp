@@ -35,7 +35,7 @@ void ArtworkConfirmationPanel::show (const juce::String& songName,
     preview = {};
 
     if (detected)
-        preview = juce::ImageFileFormat::loadFrom (detected->bytes.getData(), detected->bytes.getSize());
+        preview = decodeArtwork (detected->bytes.getData(), detected->bytes.getSize());
 
     if (! preview.isValid())
         detected.reset(); // bytes that do not decode are as good as none

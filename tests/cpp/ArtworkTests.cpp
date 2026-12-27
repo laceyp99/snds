@@ -477,6 +477,47 @@ private:
             expectEquals (decoded.getWidth(), 512);
         }
 
+        beginTest ("The size a picture claims is read from its header, and an enormous one is never decoded");
+        {
+            const auto png = pngBytes();
+            const auto jpg = jpegBytes();
+            const auto pixels = [] (const Bytes& bytes)
+            {
+                const auto image = juce::ImageFileFormat::loadFrom (bytes.data(), bytes.size());
+                return static_cast<juce::int64> (image.getWidth()) * image.getHeight();
+            };
+            expectEquals (declaredPixelCount (png.data(), png.size()), pixels (png));
+            expectEquals (declaredPixelCount (jpg.data(), jpg.size()), pixels (jpg));
+            expect (decodeArtwork (png.data(), png.size()).isValid());
+            expect (decodeArtwork (jpg.data(), jpg.size()).isValid());
+
+            // A complete 1 x 1 GIF with a comment before the picture, then the same one claiming 65535 x 65535.
+            Bytes gif { 'G', 'I', 'F', '8', '9', 'a', 1, 0, 1, 0, 0x80, 0, 0, 0, 0, 0, 255,  255, 255, '!', 0xFE,
+                        2,   'h', 'i', 0,   ',', 0,   0, 0, 0, 1, 0,    1, 0, 0, 2, 2, 0x44, 1,   0,   ';' };
+            expectEquals (declaredPixelCount (gif.data(), gif.size()), juce::int64 { 1 });
+            expect (decodeArtwork (gif.data(), gif.size()).isValid());
+            std::fill (gif.begin() + 30, gif.begin() + 34, static_cast<unsigned char> (0xFF));
+            expectEquals (declaredPixelCount (gif.data(), gif.size()), juce::int64 { 65535 } * 65535);
+            expect (! decodeArtwork (gif.data(), gif.size()).isValid());
+
+            auto hugePng = png;
+            hugePng[16] = hugePng[20] = 0x7F;
+            expect (! decodeArtwork (hugePng.data(), hugePng.size()).isValid());
+
+            // Cut anywhere, a header never makes it read out of bounds.
+            for (const auto& bytes : { png, jpg, gif })
+                for (size_t length = 0; length < std::min<size_t> (bytes.size(), 700); ++length)
+                {
+                    const Bytes cut (bytes.begin(), bytes.begin() + static_cast<std::ptrdiff_t> (length));
+                    expect (declaredPixelCount (cut.data(), cut.size()) >= 0);
+                }
+
+            const test::ScopedTempDirectory temp;
+            juce::String error;
+            expect (! loadArtworkFile (writeFile (temp, "huge.gif", gif), error).has_value());
+            expect (error.contains ("100 million pixels"), error);
+        }
+
         beginTest ("Only a picture much larger than a 4K screen is scaled down, evenly up to its edges");
         {
             const auto plain = [] (int w, int h)

@@ -150,6 +150,61 @@ juce::String sniffImageExtension (const void* data, size_t size)
     return {};
 }
 
+juce::int64 declaredPixelCount (const void* data, size_t size)
+{
+    const auto* b = static_cast<const unsigned char*> (data);
+    const auto extension = sniffImageExtension (data, size);
+    const auto be16 = [b] (size_t at) { return static_cast<juce::int64> ((b[at] << 8) | b[at + 1]); };
+    const auto le16 = [b] (size_t at) { return static_cast<juce::int64> ((b[at + 1] << 8) | b[at]); };
+
+    if (extension == "png") // the header chunk always comes first
+        return size >= 24 ? static_cast<juce::int64> (readBe32 (b + 16)) * readBe32 (b + 20) : 0;
+
+    if (extension == "jpg")
+    {
+        for (size_t pos = 2; pos + 9 <= size;)
+        {
+            const int marker = b[pos + 1];
+
+            if (b[pos] != 0xFF || marker == 0xFF)
+                ++pos; // padding, or lost: look for the next marker, as the decoder does
+            else if (marker < 0x02 || (marker >= 0xD0 && marker <= 0xD8))
+                pos += 2; // markers without a length
+            else if (marker >= 0xC0 && marker <= 0xCF && marker != 0xC4 && marker != 0xC8 && marker != 0xCC)
+                return be16 (pos + 5) * be16 (pos + 7); // start of frame
+            else
+                pos += 2 + static_cast<size_t> (be16 (pos + 2));
+        }
+    }
+
+    if (extension == "gif" && size > 13)
+    {
+        const auto paletteSize = (b[10] & 0x80) != 0 ? size_t { 3 } * (size_t { 2 } << (b[10] & 7)) : 0;
+
+        for (size_t pos = 13 + paletteSize; pos + 9 <= size && b[pos] != ';';)
+        {
+            if (b[pos] == ',') // the first image: its own size counts, not the canvas's
+                return le16 (pos + 5) * le16 (pos + 7);
+
+            if (b[pos] == '!') // an extension: skip its blocks
+                for (pos += 2; pos < size && b[pos] != 0;)
+                    pos += b[pos] + size_t { 1 };
+
+            ++pos;
+        }
+    }
+
+    return 0;
+}
+
+juce::Image decodeArtwork (const void* data, size_t size)
+{
+    if (declaredPixelCount (data, size) > maxArtworkPixels)
+        return {};
+
+    return juce::ImageFileFormat::loadFrom (data, size);
+}
+
 std::optional<ImageData> findArtworkInId3 (const void* data, size_t size)
 {
     const auto* d = static_cast<const unsigned char*> (data);
@@ -413,7 +468,7 @@ juce::Image loadArtworkForDisplay (const juce::File& file)
     if (! file.loadFileAsData (bytes))
         return {};
 
-    return fitForDisplay (juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize()));
+    return fitForDisplay (decodeArtwork (bytes.getData(), bytes.getSize()));
 }
 
 juce::Image makeFallbackArtwork (const juce::String& seed, int size)
@@ -527,7 +582,13 @@ std::optional<ArtworkChoice> loadArtworkFile (const juce::File& file, juce::Stri
 
     const auto extension = sniffImageExtension (bytes.getData(), bytes.getSize());
 
-    if (extension.isEmpty() || ! juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize()).isValid())
+    if (declaredPixelCount (bytes.getData(), bytes.getSize()) > maxArtworkPixels)
+    {
+        error = file.getFileName() + " has more than 100 million pixels. Choose a smaller picture.";
+        return std::nullopt;
+    }
+
+    if (extension.isEmpty() || ! decodeArtwork (bytes.getData(), bytes.getSize()).isValid())
     {
         error = file.getFileName() + " is not a PNG, JPEG, or GIF picture that SNDS can read.";
         return std::nullopt;

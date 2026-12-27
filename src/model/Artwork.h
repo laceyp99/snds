@@ -17,6 +17,18 @@ struct ImageData
 /** "png", "jpg", "gif", or an empty string, from the first bytes of an image. */
 juce::String sniffImageExtension (const void* data, size_t size);
 
+/** The number of pixels a PNG, JPEG or GIF says it has, read from its header without decoding it; 0 if
+    the header does not say. */
+juce::int64 declaredPixelCount (const void* data, size_t size);
+
+/** The most pixels a picture may have (10000 x 10000). Decoding that takes about 700 MB for a moment, and
+    the decoders reserve whatever the header asks for: a file of a few bytes can ask for 17 GB, and they
+    crash when they do not get it. */
+inline constexpr juce::int64 maxArtworkPixels = 100'000'000;
+
+/** Decodes a picture. Invalid if it is damaged or has more than maxArtworkPixels. */
+juce::Image decodeArtwork (const void* data, size_t size);
+
 /** Finds the best cover picture in an ID3v2.2, 2.3, or 2.4 tag at the start of `data`: the front
     cover if there is one, else the first picture. Handles the unsynchronisation flag, an
     extended header, v2.4 data-length indicators and non-syncsafe sizes, grouping bytes, and
