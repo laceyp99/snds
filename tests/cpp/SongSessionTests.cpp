@@ -5,7 +5,9 @@
 #include "app/SongSession.h"
 
 #include <atomic>
+#include <chrono>
 #include <cmath>
+#include <map>
 #include <thread>
 
 #define NOMINMAX
@@ -113,6 +115,7 @@ public:
         runRejections();
         runMissingOriginal();
         runSlowOriginalLookup();
+        runLookupRaces();
         runDestruction();
     }
 
@@ -1007,6 +1010,103 @@ private:
     }
 
     //==========================================================================
+    void runLookupRaces()
+    {
+        beginTest ("Opening, closing, switching, locating and restarting at random never lets a stale answer through");
+        Rig rig (*this, "publish");
+        const std::vector<juce::File> sources { writeWav (workRoot.child ("music\\race a.wav"), 220.0, 0.1),
+                                                writeWav (workRoot.child ("music\\race b.wav"), 225.0, 0.1) };
+        std::map<juce::String, juce::File> sourceOf; // by cache key
+        std::vector<juce::String> keys;
+
+        for (const auto& source : sources)
+        {
+            expect (rig.importAndPrepare (source));
+            keys.push_back (rig.session->openSong()->entry.key);
+            sourceOf[keys.back()] = source;
+        }
+
+        const auto copy = workRoot.child ("elsewhere\\race copy.wav");
+        copy.getParentDirectory().createDirectory();
+        expect (sources.front().copyFileTo (copy));
+
+        // Answers take 0 to 60 ms (either side of the wait in openEntry), so they also overtake each other,
+        // and every third one is "no such file".
+        const auto calls = std::make_shared<std::atomic<int>> (0);
+        rig.environment.originalSize = [calls] (const juce::File& file) -> std::optional<juce::int64>
+        {
+            const auto call = calls->fetch_add (1);
+            std::this_thread::sleep_for (std::chrono::milliseconds (call * 37 % 61));
+            return call % 3 == 2 ? std::nullopt : std::optional<juce::int64> (file.getSize());
+        };
+
+        // Every closure is delivered twice, as if each answer came in twice.
+        rig.environment.dispatcher = [post = rig.queue.dispatcher()] (std::function<void()> work)
+        {
+            post (work);
+            post (work);
+        };
+
+        juce::Random random (20261227);
+        juce::String openKey; // what the callbacks may talk about; empty when nothing is open
+        bool mayResolve = false;
+        int resolvedCount = 0, unexpected = 0;
+
+        const auto restart = [&]
+        {
+            rig.session.reset();
+            openKey = {};
+            mayResolve = false;
+            rig.session = std::make_unique<SongSession> (rig.environment);
+            rig.session->onSongOpened = [&] (const OpenSong& song)
+            {
+                openKey = song.entry.key;
+                mayResolve = song.originalPending;
+            };
+            rig.session->onOriginalResolved = [&] (const OpenSong& song)
+            {
+                const bool right = mayResolve && song.entry.key == openKey && ! song.originalPending
+                                && (! song.originalAvailable || song.originalFile == sourceOf[openKey]
+                                    || (openKey == keys.front() && song.originalFile == copy));
+                unexpected += right ? 0 : 1;
+                mayResolve = false; // once per opening
+                ++resolvedCount;
+            };
+        };
+
+        restart();
+        const auto rounds = juce::SystemStats::getEnvironmentVariable ("SNDS_HEAVY_TESTS", {}) == "1" ? 3000 : 150;
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            const auto action = random.nextInt (10);
+
+            if (action < 5)
+                rig.session->openCached (keys[static_cast<size_t> (random.nextInt (2))]);
+            else if (action < 6)
+                rig.session->closeSong();
+            else if (action < 7)
+                restart();
+            else if (action < 8)
+                rig.session->locateOriginal (copy); // right for one song, refused for the other
+            else
+                rig.queue.pumpUntil ([] { return false; }, random.nextInt (40));
+
+            if (! rig.session->openSong())
+                openKey = {};
+
+            rig.queue.runQueued();
+        }
+
+        expectEquals (unexpected, 0, "every answer was for the song then open, once");
+        expect (resolvedCount > 0, "some answers came late");
+
+        expect (rig.queue.pumpUntil ([&] { return ! rig.session->status().isBusy(); }));
+        rig.session->openCached (keys.back());
+        expect (rig.originalSettled(), "the session still works");
+    }
+
+    //==========================================================================
     void runDestruction()
     {
         beginTest ("Destroying the session mid-prepare kills the worker and delivers nothing later");
@@ -1029,5 +1129,78 @@ private:
 };
 
 SongSessionTests songSessionTests;
+
+class AbandonableTaskTests final : public juce::UnitTest
+{
+public:
+    AbandonableTaskTests()
+        : juce::UnitTest ("Abandonable task", "snds")
+    {
+    }
+
+    void runTest() override
+    {
+        const auto rounds = juce::SystemStats::getEnvironmentVariable ("SNDS_HEAVY_TESTS", {}) == "1" ? 20000 : 1000;
+
+        beginTest ("The result arrives exactly once, from waitBriefly or from the callback");
+        {
+            test::DispatchQueue queue;
+            int twice = 0, lost = 0;
+
+            for (int i = 0; i < rounds; ++i)
+            {
+                int results = 0;
+                AbandonableTask<int> task (
+                    queue.dispatcher(), [i] { return spin (i % 50), 1; }, [&results] (int value) { results += value; });
+                results += task.waitBriefly (i % 2).value_or (0);
+
+                for (const auto start = juce::Time::getMillisecondCounter();
+                     results == 0 && juce::Time::getMillisecondCounter() - start < 5000;)
+                {
+                    std::this_thread::yield();
+                    queue.runQueued();
+                }
+
+                queue.runQueued();
+                lost += results == 0 ? 1 : 0;
+                twice += results > 1 ? 1 : 0;
+            }
+
+            expectEquals (lost, 0);
+            expectEquals (twice, 0);
+        }
+
+        beginTest ("Once a task is destroyed neither its callback nor its dispatcher is used, whenever the work ends");
+        {
+            int late = 0;
+
+            for (int i = 0; i < rounds; ++i)
+            {
+                // Destroyed right after the task: AddressSanitizer reports any later use.
+                auto queue = std::make_unique<test::DispatchQueue>();
+                bool destroyed = false;
+                auto task = std::make_unique<AbandonableTask<int>> (
+                    queue->dispatcher(), [i] { return spin (i % 50), 1; }, [&] (int) { late += destroyed ? 1 : 0; });
+                spin (i * 7 % 50);
+                task.reset();
+                destroyed = true;
+                queue->runQueued();
+            }
+
+            expectEquals (late, 0);
+        }
+    }
+
+private:
+    static void spin (int microseconds)
+    {
+        const auto end = std::chrono::steady_clock::now() + std::chrono::microseconds (microseconds);
+
+        while (std::chrono::steady_clock::now() < end)
+            std::this_thread::yield();
+    }
+};
+
+AbandonableTaskTests abandonableTaskTests;
 } // namespace
 } // namespace snds
