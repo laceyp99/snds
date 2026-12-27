@@ -349,14 +349,45 @@ SongLoadResult loadSongPackage (const juce::File& packageDir, const SongCompatib
     using Status = SongLoadResult::Status;
 
     const auto songFile = packageDir.getChildFile ("song.json");
+    juce::MemoryOutputStream text;
+    bool opened = false;
 
-    if (! songFile.existsAsFile())
-        return makeResult (Status::corrupt, "song.json is missing");
+    {
+        juce::FileInputStream input (songFile);
+        opened = input.openedOk();
 
-    auto result = parseSongMetadata (songFile.loadFileAsString(), compatibility);
+        // The base class just reads to the end; File::loadFileAsString first asks for existence and size.
+        if (opened)
+            text.juce::OutputStream::writeFromInputStream (input, -1);
+    }
 
-    if (result.status == Status::corrupt)
-        return result;
+    auto result = parseSongMetadata (text.toString(), compatibility);
+
+    // One listing answers the size and which files exist, instead of a question to Windows per file. It
+    // comes after song.json, which a delete removes first: a song being deleted is not called complete.
+    juce::StringArray listed;
+
+    for (const auto& item : juce::RangedDirectoryIterator (packageDir, true, "*", juce::File::findFiles))
+    {
+        result.folderBytes += item.getFileSize();
+
+        if (item.getFile().getParentDirectory() == packageDir)
+            listed.add (item.getFile().getFileName());
+    }
+
+    // Only Windows itself can say that a file is missing (the name may differ in case, for example).
+    const auto exists = [&] (const juce::String& name)
+    { return listed.contains (name) || packageDir.getChildFile (name).existsAsFile(); };
+
+    const auto corrupt = [&] (const juce::String& reason)
+    {
+        auto failure = makeResult (Status::corrupt, reason);
+        failure.folderBytes = result.folderBytes;
+        return failure;
+    };
+
+    if (! opened && (listed.isEmpty() || ! exists (songFile.getFileName())))
+        return corrupt ("song.json is missing");
 
     // Compatibility is judged on the document alone; only a complete one has the fields below.
     if (! result.isComplete())
@@ -365,14 +396,14 @@ SongLoadResult loadSongPackage (const juce::File& packageDir, const SongCompatib
     const auto& song = result.metadata;
 
     if (packageDir.getFileName() != song.cacheKey())
-        return makeResult (Status::corrupt, "folder name does not match the cache key " + song.cacheKey());
+        return corrupt ("folder name does not match the cache key " + song.cacheKey());
 
     for (const auto& stem : song.stems)
-        if (! packageDir.getChildFile (stem.file).existsAsFile())
-            return makeResult (Status::corrupt, stem.file + " is missing");
+        if (! exists (stem.file))
+            return corrupt (stem.file + " is missing");
 
-    if (song.artwork.file.isNotEmpty() && ! packageDir.getChildFile (song.artwork.file).existsAsFile())
-        return makeResult (Status::corrupt, song.artwork.file + " is missing");
+    if (song.artwork.file.isNotEmpty() && ! exists (song.artwork.file))
+        return corrupt (song.artwork.file + " is missing");
 
     return result;
 }

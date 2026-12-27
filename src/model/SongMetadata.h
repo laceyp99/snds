@@ -130,6 +130,11 @@ struct SongLoadResult
     juce::String reason;   // empty when complete
     SongMetadata metadata; // meaningful only when complete
 
+    /** loadSongPackage only: the size of everything under the folder. For display: it comes from the
+        folder listing, which can be behind for a file that is still being written or that was changed
+        through a hard link. */
+    juce::int64 folderBytes = 0;
+
     bool isComplete() const noexcept { return status == Status::complete; }
 
     static juce::String statusName (Status status);
