@@ -8,6 +8,7 @@ or clipping is applied; peaks above 1.0 survive in the float32 WAV and are recor
 
 from __future__ import annotations
 
+import errno
 import logging
 from dataclasses import dataclass
 from pathlib import Path
@@ -16,6 +17,7 @@ from typing import Any
 import numpy as np
 import soundfile as sf
 
+from snds_worker import disk
 from snds_worker.decode import DecodedSource
 from snds_worker.errors import JobFailure
 from snds_worker.separation import MODEL_RATE
@@ -95,7 +97,14 @@ def write_stem(name: str, stem: Any, decoded: DecodedSource, directory: Path) ->
 
     directory.mkdir(parents=True, exist_ok=True)
     path = directory / f"{name}.wav"
-    sf.write(str(path), audio, decoded.sample_rate, subtype="FLOAT", format="WAV")
+    try:
+        sf.write(str(path), audio, decoded.sample_rate, subtype="FLOAT", format="WAV")
+    except sf.LibsndfileError as error:
+        # libsndfile reports any failed write as "System error." and drops the Windows code.
+        available = disk.available_bytes(directory)
+        if available is not None and available < audio.nbytes:
+            raise OSError(errno.ENOSPC, "The disk filled up", str(path)) from error
+        raise
     return WrittenStem(
         name=name,
         path=path,

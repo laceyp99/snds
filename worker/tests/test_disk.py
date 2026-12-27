@@ -1,14 +1,18 @@
 from __future__ import annotations
 
+import errno
+import msvcrt
 import shutil
 import subprocess
 from pathlib import Path
 
+import numpy as np
 import pytest
 import soundfile as sf
 
 from helpers import run_job, write_mp3, write_wav
-from snds_worker import disk
+from snds_worker import disk, normalize
+from snds_worker.decode import DecodedSource
 
 
 class NeverSeparates:
@@ -69,3 +73,22 @@ def test_available_bytes_reads_the_volume_or_says_unknown(tmp_path: Path) -> Non
     assert available is not None
     assert available == pytest.approx(shutil.disk_usage(tmp_path).free, abs=2**30)
     assert disk.available_bytes(tmp_path / "missing") is None
+
+
+@pytest.mark.parametrize("available", [0, 2**40, None])
+def test_failed_stem_write_is_disk_full_only_without_room(
+    tmp_path: Path, monkeypatch, available
+) -> None:
+    """Windows refuses the write for real: another handle has locked that part of the file."""
+    frames = 100_000
+    decoded = DecodedSource(np.zeros((frames, 2), np.float32), 44_100, 2, frames, "wav", "FLOAT")
+    stem = pytest.importorskip("torch").zeros(2, frames)
+    set_available(monkeypatch, available)
+
+    with (tmp_path / "drums.wav").open("wb") as holder:
+        holder.seek(4096)
+        msvcrt.locking(holder.fileno(), msvcrt.LK_NBLCK, 2**30)
+        with pytest.raises((OSError, sf.LibsndfileError)) as caught:
+            normalize.write_stem("drums", stem, decoded, tmp_path)
+
+    assert (getattr(caught.value, "errno", None) == errno.ENOSPC) is (available == 0)
