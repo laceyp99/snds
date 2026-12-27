@@ -171,7 +171,6 @@ private:
             environment.originals = &originals;
             environment.forceCpu = [forceCpu] { return forceCpu; };
             environment.dispatcher = queue.dispatcher();
-            environment.cancelGraceMs = 10000;
             session = std::make_unique<SongSession> (environment);
             session->onStatusChanged = [this] (const SessionStatus& status) { history.push_back (status); };
             session->onSongOpened = [this] (const OpenSong&) { ++opens; };

@@ -117,7 +117,8 @@ Unknown extra fields are ignored. Any violation fails with `invalid_request` and
 unsupported `protocol` fails with exit 11 instead; the version is checked first).
 
 Control line (later on stdin): `{"protocol":1,"type":"cancel"}`. Unknown control lines are logged
-to stderr and ignored. **Closing stdin also cancels** (the app is gone or gave up).
+to stderr and ignored. **Closing stdin also cancels** (the app is gone or gave up). SNDS itself does
+not send this line: its Cancel terminates the worker (exit code 99, section 3.4).
 
 ### 3.2 Events (worker to app, one JSON object per stdout line)
 
@@ -191,7 +192,7 @@ whether repeating the same request could succeed; `suggestedAction` is a hint, o
 | 12 | cancelled | `cancelled` |
 | 13 | job failed | `failure` (any job code) |
 | 14 | internal error | `failure` (`internal_error`) |
-| 99 | killed by the app | none; assigned via `TerminateJobObject` after the cancel grace period |
+| 99 | killed by the app | none; assigned via `TerminateJobObject` on Cancel, on the overall timeout, or when the app closes |
 | anything else | crash (for example `0xC0000005`, `0xC0000409`) | none |
 
 The app decides the outcome from the exit code **and** the terminal event together
@@ -385,7 +386,8 @@ Implementation: `worker/src/snds_worker/finalize.py`.
    - otherwise the worker fails with `cache_conflict` and changes nothing. The app deletes or
      quarantines the entry and prepares again. (`finalize_failed` is reserved for I/O
      problems.)
-4. Only then does it write `result`. A cancel request after the rename cannot undo it: the job
+4. Only then does it write `result`. If the app terminates the worker after the rename, the song is
+   complete and the app opens it. A cancel request after the rename cannot undo it: the job
    ends with `result` (section 3.3 rule 7).
 
 A crash before step 3 leaves only `jobs\<jobId>\`; a cache directory without a valid

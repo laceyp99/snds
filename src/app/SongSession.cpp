@@ -376,7 +376,6 @@ void SongSession::startPrepare (bool forceCpuOnce)
     request.artwork = PrepareRequest::Artwork { artworkFile, ctx.artwork->originId() };
 
     auto options = WorkerProcess::makePrepareOptions (env.worker, request);
-    options.cancelGraceMs = env.cancelGraceMs;
     options.timeoutMs = env.prepareTimeoutMs;
 
     if (env.workerEnvironment != nullptr)

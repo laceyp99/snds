@@ -51,11 +51,7 @@ struct WorkerProcessOptions
     /** Added to (or replacing) the parent's environment for the child. */
     juce::StringPairArray extraEnvironment;
 
-    /** After a cancel request the worker gets this long to acknowledge before the whole process
-        tree is terminated. */
-    int cancelGraceMs = 5000;
-
-    /** Cancels the job (gracefully, then by force) after this long. 0 means no limit. */
+    /** Terminates the job after this long. 0 means no limit. */
     int timeoutMs = 0;
 };
 
@@ -71,10 +67,12 @@ struct WorkerProcessOptions
     terminates the tree and joins. Callbacks are delivered through the dispatcher (by default the
     message thread), in order, and never after the destructor has run. onFinished comes last.
 
-    Cancel: the caller's cancel() sends the cancel line and closes stdin; if the worker has not
-    exited after cancelGraceMs, the job is terminated with exit code 99. The same sequence
-    handles the overall timeout. A worker that exits leaves no descendants: the job is terminated
-    once the main process is gone.
+    Cancel and the overall timeout terminate the job at once, with exit code 99. The worker is not
+    asked to stop first: it would only delete its own files in jobDir, which happens here anyway,
+    and it publishes a song with a single folder rename, so ending it at any moment leaves a
+    complete song or none. onFinished comes only after every process of the tree has ended (waiting
+    at most 2 s for that). A worker that exits leaves no descendants: the job is terminated once the
+    main process is gone.
 
     After any outcome except success, audio files left in jobDir are deleted; logs stay.
 */
@@ -100,7 +98,7 @@ public:
     /** Starts the job. Returns immediately; launch problems arrive through onFinished. */
     void start();
 
-    /** Asks for a graceful cancel. Thread-safe and non-blocking. */
+    /** Terminates the job; onFinished follows. Thread-safe and non-blocking. */
     void cancel();
 
     /** True from start() until the job's threads have finished. Thread-safe. */

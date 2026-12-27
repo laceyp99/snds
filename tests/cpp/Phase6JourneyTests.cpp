@@ -143,7 +143,6 @@ private:
                 return variables;
             };
             environment.dispatcher = queue.dispatcher();
-            environment.cancelGraceMs = 10000;
             session = std::make_unique<SongSession> (environment);
             session->onStatusChanged = [this] (const SessionStatus& status)
             {

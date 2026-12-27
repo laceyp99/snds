@@ -148,7 +148,6 @@ private:
     {
         juce::File dir;
         juce::StringPairArray environment;
-        int cancelGraceMs = 500;
         int timeoutMs = 0;
     };
 
@@ -170,7 +169,6 @@ private:
         options.requestLine = R"({"protocol":1,"type":"prepare","jobId":"job1"})";
         options.jobDir = job.dir;
         options.extraEnvironment = job.environment;
-        options.cancelGraceMs = job.cancelGraceMs;
         options.timeoutMs = job.timeoutMs;
         return options;
     }
@@ -380,30 +378,10 @@ private:
     //==========================================================================
     void runCancellationTests()
     {
-        beginTest ("A cooperative worker acknowledges the cancel line and exits 12");
-        {
-            auto job = newJob ("cooperative");
-            Harness harness;
-            WorkerProcess process (optionsFor (job), harness.callbacks(), harness.dispatcher());
-            process.start();
-            expect (harness.pumpUntil ([&] { return harness.count<ProgressEvent>() > 2; }, 30000));
-            process.cancel();
-            expect (harness.pumpUntilFinished (30000));
-
-            if (harness.result)
-            {
-                expect (harness.result->cancelRequested);
-                expect (harness.result->outcome == JobOutcome::cancelled, describe (harness.result->outcome));
-                expectEquals (harness.result->exitCode, 12);
-                expect (! harness.result->killedByApp);
-                expectEquals (harness.count<CancelledEvent>(), 1);
-            }
-        }
-
-        beginTest ("A worker that ignores cancel is terminated after the grace period");
+        beginTest ("Cancel terminates the worker at once and removes partial audio");
         {
             auto job = newJob ("hang");
-            job.cancelGraceMs = 400;
+            plantFiles (job);
             Harness harness;
             WorkerProcess process (optionsFor (job), harness.callbacks(), harness.dispatcher());
             process.start();
@@ -415,18 +393,20 @@ private:
 
             if (harness.result)
             {
+                expect (harness.result->cancelRequested);
                 expect (harness.result->outcome == JobOutcome::killed, describe (harness.result->outcome));
                 expectEquals (harness.result->exitCode, exitcode::killedByApp);
                 expect (harness.result->killedByApp);
+                expectEquals (harness.result->deletedAudioFiles, 2);
             }
 
-            expect (waited >= 400.0 && waited < 15000.0, juce::String (waited));
+            // Normally tens of milliseconds; the limit only has to rule out waiting for the worker.
+            expect (waited < 2000.0, juce::String (waited));
         }
 
-        beginTest ("A hung worker is cancelled and then killed at the overall timeout");
+        beginTest ("A hung worker is terminated at the overall timeout");
         {
             auto job = newJob ("hang");
-            job.cancelGraceMs = 300;
             job.timeoutMs = 600;
             plantFiles (job);
             Harness harness;
@@ -438,7 +418,7 @@ private:
             {
                 expect (harness.result->timedOut);
                 expect (harness.result->outcome == JobOutcome::killed);
-                expect (harness.result->seconds >= 0.9 && harness.result->seconds < 15.0,
+                expect (harness.result->seconds >= 0.6 && harness.result->seconds < 15.0,
                         juce::String (harness.result->seconds));
                 expectEquals (harness.result->deletedAudioFiles, 2);
             }
@@ -451,7 +431,6 @@ private:
         beginTest ("Killing the job also kills a grandchild process");
         {
             auto job = newJob ("grandchild");
-            job.cancelGraceMs = 300;
             const auto pidFile = job.dir.getChildFile ("grandchild.pid");
             job.environment.set ("SNDS_FAKE_PIDFILE", pidFile.getFullPathName());
             Harness harness;
@@ -466,8 +445,7 @@ private:
             process.cancel();
             expect (harness.pumpUntilFinished (30000), "the job ends although the grandchild holds the pipes");
             expect (harness.result.has_value() && harness.result->outcome == JobOutcome::killed);
-            juce::Thread::sleep (200);
-            expect (! processIsAlive (pid), "grandchild was terminated with the tree");
+            expect (! processIsAlive (pid), "the whole tree has ended before the job is reported finished");
         }
 
         beginTest ("Destroying the owner terminates the tree and delivers nothing afterwards");

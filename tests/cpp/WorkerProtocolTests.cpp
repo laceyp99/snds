@@ -294,13 +294,6 @@ private:
 
             expect (ascii, "request should be pure ASCII");
         }
-
-        beginTest ("cancel line");
-        {
-            const auto parsed = juce::JSON::parse (buildCancelLine());
-            expectEquals ((int) parsed["protocol"], 1);
-            expectEquals (parsed["type"].toString(), juce::String ("cancel"));
-        }
     }
 
     void mapsExitCodes()

@@ -90,7 +90,6 @@ private:
                 return variables;
             };
             environment.dispatcher = queue.dispatcher();
-            environment.cancelGraceMs = 400;
             session = std::make_unique<SongSession> (environment);
             session->onStatusChanged = [this] (const SessionStatus& status) { history.push_back (status); };
             session->onSongOpened = [this] (const OpenSong&) { ++opens; };
@@ -378,7 +377,7 @@ private:
     {
         beginTest ("Cancel during separation leaves no partial song and no job folder");
         {
-            Rig rig (*this, "cooperative");
+            Rig rig (*this, "hang");
             const auto wav = writeWav (workRoot.child ("music\\cancel.wav"), 200.0);
             rig.session->importSong (wav);
             expect (rig.waitFor (State::awaitingArtwork));
@@ -399,17 +398,17 @@ private:
             expectEquals (rig.opens, 0);
         }
 
-        beginTest ("A worker that ignores cancel is terminated and the result is the same");
+        beginTest ("Cancel just after the song was published opens it");
         {
-            Rig rig (*this, "hang");
-            rig.session->importSong (writeWav (workRoot.child ("music\\hang.wav"), 210.0));
+            Rig rig (*this, "publish-hang");
+            rig.session->importSong (writeWav (workRoot.child ("music\\late.wav"), 210.0));
             expect (rig.waitFor (State::awaitingArtwork));
-            rig.session->provideArtwork (makeFallbackChoice ("hang"));
-            expect (rig.queue.pumpUntil ([&] { return rig.session->status().stage.startsWith ("Reading the audio"); }));
+            rig.session->provideArtwork (makeFallbackChoice ("late"));
+            expect (rig.queue.pumpUntil ([&] { return ! rig.cache.listPlayableEntries().empty(); }));
             rig.session->cancel();
             expect (rig.queue.pumpUntil ([&] { return ! rig.session->status().isBusy(); }));
-            expect (rig.session->status().headline.startsWith ("Cancelled"));
-            expect (rig.cache.listEntries().empty() && rig.cache.listJobs().empty());
+            expect (rig.session->openSong().has_value(), rig.session->status().headline);
+            expect (rig.cache.listJobs().empty());
         }
 
         beginTest ("Cancel while reading the file and while confirming artwork");
