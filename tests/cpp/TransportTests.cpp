@@ -97,6 +97,7 @@ public:
         testPauseResume();
         testStop();
         testLoop();
+        testSeekAtTheVeryEnd();
         testLoopSeamIsClickFree();
         testSeeksAreClickFree();
         testConcurrentControl();
@@ -350,6 +351,33 @@ private:
         append (rendered, renderOffline (engine, length * 2, 700));
         expect (engine.hasReachedEnd() && ! engine.isPlaying());
         expectEquals (static_cast<juce::int64> (engine.getPositionFrames()), static_cast<juce::int64> (length));
+
+        beginTest ("Transport: turning the loop off after a wrap plays the rest of a song longer than the read-ahead");
+        PlaybackEngine longer;
+        expect (loadMarkers (longer));
+        longer.setLooping (true);
+        longer.seek (songLength - 5000);
+        longer.play();
+        renderOffline (longer, 20000, 512); // 15000 frames into the second lap
+        longer.setLooping (false);
+        const auto rest = renderOffline (longer, songLength, 512);
+        expect (longer.hasReachedEnd() && ! longer.isPlaying());
+        expectEquals (longer.getUnderrunCount(), 0);
+        expect (rest.left[static_cast<size_t> (songLength - 20000)] == expectedUnitySum (songLength - 5000, 0));
+    }
+
+    void testSeekAtTheVeryEnd()
+    {
+        beginTest ("Transport: a seek whose fade-out meets the end of the song still plays on from its target");
+        PlaybackEngine engine;
+        expect (loadMarkers (engine));
+        engine.seek (songLength - 600);
+        engine.play();
+        renderOffline (engine, 500, 500);
+        engine.seek (100000);
+        const auto rendered = renderOffline (engine, 8000, 512);
+        expect (engine.isPlaying() && ! engine.hasReachedEnd());
+        expect (findRun (rendered, 100000 + ramp - 1, 3000) >= 0);
     }
 
     void testLoopSeamIsClickFree()

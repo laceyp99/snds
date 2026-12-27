@@ -426,6 +426,11 @@ struct PlaybackEngine::Session
 
         if (! ready)
         {
+            // Starved right at the loop seam, and the loop was turned off since: the lap that was to follow
+            // will not be read. The song ends here.
+            if (wrapFadeInProgress == 0 && ! looping.load (std::memory_order_relaxed))
+                readPosition = length;
+
             if (! hasSafeReadAhead())
                 return;
 
@@ -531,6 +536,7 @@ struct PlaybackEngine::Session
         {
             seek.publish (deferredSeek);
             deferredSeek = -1;
+            atEnd = false; // the song may have ended during the fade-out; it goes on from the new position
         }
     }
 

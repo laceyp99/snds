@@ -71,8 +71,8 @@ public:
     /** Like available() but does not adopt the generation; for offline harnesses and the UI. */
     int peekAvailable (std::uint32_t generation) const noexcept;
 
-    /** True if every frame up to the song limit for this generation has been read into the
-        ring (it may not all have been consumed yet). */
+    /** True if every frame up to the song limit (of the current lap, after a loop) has been read into
+        the ring for this generation (it may not all have been consumed yet). */
     bool hasReachedLimit (std::uint32_t generation) const noexcept;
 
     int getRingFrames() const noexcept { return ringFrames; }
@@ -97,6 +97,9 @@ private:
         return { static_cast<std::uint32_t> (word >> 40),
                  static_cast<std::int64_t> (word & ((std::uint64_t { 1 } << 40) - 1)) };
     }
+
+    /** `absolute` counts on through the laps of a loop. */
+    bool isEndOfLap (std::int64_t absolute) const noexcept { return absolute > 0 && absolute % limit == 0; }
 
     std::unique_ptr<FrameSource> source;
     const SeekTarget& seekTarget;

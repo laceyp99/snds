@@ -78,11 +78,12 @@ bool PrefetchStream::produce()
     }
 
     const auto free = static_cast<std::int64_t> (ringFrames) - (producerHead - tail);
-    // Past the limit, a looping stream carries on from frame 0 (chunks never straddle the wrap).
+    // At the end of a lap a looping stream carries on from frame 0 (chunks never straddle the wrap). A lap
+    // that was begun is always read to its end, also when the loop is turned off during it.
     const auto absolute = producerStart + producerHead;
-    const bool wraps = absolute >= limit && loop != nullptr && loop->load (std::memory_order_relaxed);
-    const auto sourceFrame = wraps ? absolute % limit : absolute;
-    const auto remaining = absolute >= limit && ! wraps ? 0 : limit - sourceFrame;
+    const auto sourceFrame = absolute % limit;
+    const bool stops = isEndOfLap (absolute) && ! (loop != nullptr && loop->load (std::memory_order_relaxed));
+    const auto remaining = stops ? 0 : limit - sourceFrame;
 
     if (remaining <= 0 || free < std::min<std::int64_t> (chunkFrames, remaining))
         return didWork;
@@ -187,7 +188,10 @@ int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept
 bool PrefetchStream::hasReachedLimit (std::uint32_t generation) const noexcept
 {
     const auto head = unpack (published.load (std::memory_order_acquire));
-    return head.generation == generation && publishedStart.load (std::memory_order_relaxed) + head.count >= limit;
+    const auto tail = unpack (consumed.load (std::memory_order_acquire));
+    const bool behind = tail.generation == generation && tail.count > head.count; // it carries on from the tail
+    return head.generation == generation && ! behind
+        && isEndOfLap (publishedStart.load (std::memory_order_relaxed) + head.count);
 }
 
 //==============================================================================
