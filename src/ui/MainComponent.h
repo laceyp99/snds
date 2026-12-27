@@ -18,6 +18,7 @@
 #include "ui/ImportPanel.h"
 #include "ui/Keys.h"
 #include "ui/MixPanel.h"
+#include "ui/OriginalPicker.h"
 #include "ui/ReadinessPanel.h"
 #include "ui/RecentList.h"
 #include "ui/SongPanel.h"
@@ -158,6 +159,7 @@ private:
     std::unique_ptr<AsyncTask<juce::Result>> diagnosticsTask;
     bool cacheReloadPending = false;
     std::unique_ptr<juce::FileChooser> chooser;
+    OriginalPicker originalPicker;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (MainComponent)
 };

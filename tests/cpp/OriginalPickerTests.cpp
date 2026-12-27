@@ -1,0 +1,145 @@
+#include <juce_core/juce_core.h>
+
+#include "FakeAudioDevice.h"
+#include "TestHelpers.h"
+#include "ui/OriginalPicker.h"
+
+namespace snds
+{
+namespace
+{
+using namespace snds::test;
+
+class OriginalPickerTests final : public juce::UnitTest
+{
+public:
+    OriginalPickerTests()
+        : juce::UnitTest ("OriginalPicker", "snds")
+    {
+    }
+
+    void runTest() override
+    {
+        const MessageLoop loop; // before any background thread posts to it
+        testLocalFolder();
+        testDeadFolder();
+        testDeadFile();
+        testClosing();
+    }
+
+private:
+    /** A picker whose dialog is only recorded. Everything on \\dead hangs until lookup.release(). */
+    struct Rig
+    {
+        Rig()
+        {
+            const auto exists = [held = lookup.function()] (const juce::File& file)
+            {
+                if (! file.getFullPathName().startsWith ("\\\\dead"))
+                    return file.exists();
+
+                held ({});
+                return false;
+            };
+            OriginalPicker::Environment environment;
+            environment.isFolder = exists;
+            environment.isFile = exists;
+            environment.show = [this] (const juce::String&, const juce::File& start, OriginalPicker::Picked choice)
+            {
+                starts.push_back (start);
+                choose = std::move (choice);
+            };
+            picker = std::make_unique<OriginalPicker> (std::move (environment));
+        }
+
+        void pick (const juce::File& folder)
+        {
+            picker->pick ("Locate", folder, [this] (const juce::File& file) { picked.push_back (file); });
+        }
+
+        HeldLookup lookup;
+        std::vector<juce::File> starts, picked;
+        OriginalPicker::Picked choose;
+        std::unique_ptr<OriginalPicker> picker;
+    };
+
+    static juce::File desktop() { return juce::File::getSpecialLocation (juce::File::userDesktopDirectory); }
+
+    void testLocalFolder()
+    {
+        beginTest ("OriginalPicker: a folder that answers is where the dialog opens, and its file is used");
+        const ScopedTempDirectory temp;
+        const auto file = temp.child ("song.wav");
+        file.replaceWithText ("x");
+        Rig rig;
+        rig.pick (temp.get());
+        expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }));
+        rig.pick (temp.child ("moved")); // gone, but its parent is there: Windows shows that
+        expect (MessageLoop::pumpUntil ([&] { return rig.starts.size() == 2; }));
+        rig.pick (temp.child ("gone/too"));
+        expect (MessageLoop::pumpUntil ([&] { return rig.starts.size() == 3; }));
+
+        if (rig.starts.size() != 3)
+            return;
+
+        expect (rig.starts[0] == temp.get() && rig.starts[1] == temp.child ("moved") && rig.starts[2] == desktop());
+
+        rig.choose ({});
+        MessageLoop::pump (30);
+        expect (rig.picked.empty(), "cancelled");
+        rig.choose (file);
+        expect (MessageLoop::pumpUntil ([&] { return rig.picked.size() == 1; }));
+        expect (rig.picked.size() == 1 && rig.picked[0] == file);
+    }
+
+    void testDeadFolder()
+    {
+        beginTest ("OriginalPicker: with a folder that does not answer the dialog opens anyway, once, on the Desktop");
+        Rig rig;
+        rig.pick (juce::File ("\\\\dead\\x"));
+        rig.pick (juce::File ("\\\\dead\\x")); // an impatient second click
+        expect (rig.starts.empty(), "the caller is not kept waiting for the grace time");
+        expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }));
+        rig.lookup.release();
+        MessageLoop::pump (400);
+        expectEquals (static_cast<int> (rig.starts.size()), 1, "a late answer does not open a second one");
+        expect (! rig.starts.empty() && rig.starts[0] == desktop());
+    }
+
+    void testDeadFile()
+    {
+        beginTest ("OriginalPicker: a chosen file whose share stops answering is handed over only when it has");
+        const juce::File file ("\\\\dead\\x\\song.wav");
+        Rig rig;
+        rig.pick (desktop());
+        expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }));
+
+        if (rig.starts.empty())
+            return;
+
+        rig.choose (file);
+        MessageLoop::pump (50);
+        expect (rig.picked.empty());
+        rig.lookup.release();
+        expect (MessageLoop::pumpUntil ([&] { return ! rig.picked.empty(); }));
+        MessageLoop::pump (50);
+        expect (rig.picked.size() == 1 && rig.picked[0] == file);
+    }
+
+    void testClosing()
+    {
+        beginTest ("OriginalPicker: closing the app while a share hangs is immediate and opens nothing");
+        Rig rig;
+        rig.pick (juce::File ("\\\\dead\\x"));
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        rig.picker.reset();
+        expect (juce::Time::getMillisecondCounterHiRes() - start < 200.0);
+        rig.lookup.release();
+        MessageLoop::pump (400);
+        expect (rig.starts.empty());
+    }
+};
+
+OriginalPickerTests originalPickerTests;
+} // namespace
+} // namespace snds
