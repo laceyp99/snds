@@ -4,6 +4,8 @@ import hashlib
 import json
 import os
 import subprocess
+import time
+from collections.abc import Callable
 from importlib import metadata
 from pathlib import Path
 
@@ -12,7 +14,7 @@ import pytest
 from snds_worker import model, readiness
 from snds_worker.paths import DataPaths
 
-REAL_PROBE_CUDA = readiness.probe_cuda
+REAL_CUDA_PROBE = readiness.CudaProbe
 
 TOP_LEVEL_KEYS = {
     "protocol",
@@ -36,7 +38,82 @@ def codes(report: dict) -> list[str]:
 @pytest.fixture(autouse=True)
 def no_cuda_probe(monkeypatch: pytest.MonkeyPatch) -> None:
     """The CUDA health check starts a child process; tests opt in explicitly."""
-    monkeypatch.setattr(readiness, "probe_cuda", lambda: {"ok": False, "ms": 0, "error": "skipped"})
+    fake_probe_result(monkeypatch, {"ok": False, "ms": 0, "error": "skipped"})
+
+
+def fake_probe_result(monkeypatch: pytest.MonkeyPatch, result: dict) -> None:
+    class FakeProbe(REAL_CUDA_PROBE):
+        def start(self) -> None:
+            pass
+
+        def result(self) -> dict:
+            return result
+
+    monkeypatch.setattr(readiness, "CudaProbe", FakeProbe)
+
+
+def fake_gpu(monkeypatch: pytest.MonkeyPatch, *, available: bool = True) -> None:
+    """Makes the imported torch look like a CUDA build, whichever build is installed."""
+    import torch
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: available)
+    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _index: "Fake GPU")
+    monkeypatch.setattr(torch.version, "cuda", "12.1")
+
+
+def fake_torch_version(monkeypatch: pytest.MonkeyPatch, version: str | None) -> None:
+    real_version = metadata.version
+
+    def fake_version(name: str) -> str:
+        if name != "torch":
+            return real_version(name)
+        if version is None:
+            raise metadata.PackageNotFoundError(name)
+        return version
+
+    monkeypatch.setattr(readiness.metadata, "version", fake_version)
+
+
+@pytest.fixture
+def probe_processes(monkeypatch: pytest.MonkeyPatch) -> list[subprocess.Popen]:
+    """Uses the real CudaProbe with a fake GPU and CUDA build, and collects its processes. Tests
+    replace the CUDA kernel with a script that needs no GPU."""
+    processes: list[subprocess.Popen] = []
+    real_popen = subprocess.Popen
+
+    def recording_popen(*args, **kwargs) -> subprocess.Popen:
+        processes.append(real_popen(*args, **kwargs))
+        return processes[-1]
+
+    fake_gpu(monkeypatch)
+    fake_torch_version(monkeypatch, "2.1.2+cu121")
+    monkeypatch.setattr(readiness, "CudaProbe", REAL_CUDA_PROBE)
+    monkeypatch.setattr(readiness.subprocess, "Popen", recording_popen)
+    return processes
+
+
+def during_imports(monkeypatch: pytest.MonkeyPatch, action: Callable[[], None]) -> None:
+    """Runs the action where check() would import the packages."""
+    monkeypatch.setattr(readiness, "_IMPORTS", {"torch": "torch"})
+    monkeypatch.setattr(readiness.importlib, "import_module", lambda _name: action())
+
+
+def wait_for(path: Path) -> None:
+    deadline = time.monotonic() + 60
+    while not path.exists():
+        assert time.monotonic() < deadline, f"{path.name} never appeared"
+        time.sleep(0.01)
+
+
+def probe_script(started: Path, then: str) -> str:
+    return f"import pathlib, time\npathlib.Path({str(started)!r}).touch()\n{then}\n"
+
+
+def assert_reaped(process: subprocess.Popen) -> None:
+    assert process.poll() is not None
+    # The pipe closes only at end of file: the interpreter behind the venv launcher is gone too.
+    assert process.stdout is not None
+    assert process.stdout.closed
 
 
 @pytest.fixture
@@ -178,12 +255,8 @@ def test_unreadable_checkpoint_is_reported(
 def test_cuda_health_decides_the_auto_device(
     snds_home: Path, monkeypatch: pytest.MonkeyPatch, probe: dict, healthy: bool, device: str
 ) -> None:
-    import torch
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _index: "Fake GPU")
-    monkeypatch.setattr(torch.version, "cuda", "12.1")
-    monkeypatch.setattr(readiness, "probe_cuda", lambda: probe)
+    fake_gpu(monkeypatch)
+    fake_probe_result(monkeypatch, probe)
 
     compute = readiness.check()["compute"]
 
@@ -194,48 +267,184 @@ def test_cuda_health_decides_the_auto_device(
     assert compute.get("cuda_error") == probe.get("error")
 
 
-def test_check_cuda_false_skips_the_probe(snds_home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    import torch
-
-    monkeypatch.setattr(torch.cuda, "is_available", lambda: True)
-    monkeypatch.setattr(torch.version, "cuda", "12.1")
-    monkeypatch.setattr(torch.cuda, "get_device_name", lambda _index: "Fake GPU")
-    monkeypatch.setattr(readiness, "probe_cuda", lambda: pytest.fail("probe must not run"))
-
+def test_check_cuda_false_skips_the_probe(
+    snds_home: Path, probe_processes: list[subprocess.Popen]
+) -> None:
     compute = readiness.check(check_cuda=False)["compute"]
 
+    assert probe_processes == []
     assert compute["cuda_available"] is True
     assert compute["cuda_healthy"] is False
     assert compute["device"] == "cpu"
 
 
-def test_probe_cuda_reports_timeouts_and_failures(monkeypatch: pytest.MonkeyPatch) -> None:
-    def timed_out(*_args, **_kwargs):
-        raise subprocess.TimeoutExpired("python", 1)
+@pytest.mark.parametrize("version", ["2.1.2+cpu", "2.1.2", None])
+def test_no_probe_starts_without_a_cuda_build(
+    snds_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_processes: list[subprocess.Popen],
+    version: str | None,
+) -> None:
+    fake_torch_version(monkeypatch, version)
+    fake_gpu(monkeypatch, available=False)
 
-    monkeypatch.setattr(readiness.subprocess, "run", timed_out)
-    result = REAL_PROBE_CUDA(timeout=1)
-    assert result["ok"] is False
-    assert "timed out" in result["error"]
+    compute = readiness.check()["compute"]
 
-    def crashed(*_args, **_kwargs):
-        return subprocess.CompletedProcess([], 1, "", "Traceback\nRuntimeError: CUDA error\n")
+    assert probe_processes == []
+    assert compute["device"] == "cpu"
+    assert "cuda_check_ms" not in compute
 
-    monkeypatch.setattr(readiness.subprocess, "run", crashed)
-    assert REAL_PROBE_CUDA()["error"] == "RuntimeError: CUDA error"
 
-    def passed(*_args, **_kwargs):
-        return subprocess.CompletedProcess([], 0, '{"ok": true}\n', "")
+def test_probe_runs_while_the_packages_import(
+    snds_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_processes: list[subprocess.Popen],
+) -> None:
+    """Each side waits for the other, so this passes only if they overlap. The imports also outlast
+    the timeout, which must not count against the probe."""
+    started, imported = tmp_path / "started", tmp_path / "imported"
+    monkeypatch.setattr(readiness, "CUDA_PROBE_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(
+        readiness,
+        "_CUDA_PROBE",
+        probe_script(
+            started,
+            f"while not pathlib.Path({str(imported)!r}).exists(): time.sleep(0.01)\n"
+            "print('{\"ok\": true}')",
+        ),
+    )
 
-    monkeypatch.setattr(readiness.subprocess, "run", passed)
-    assert REAL_PROBE_CUDA()["ok"] is True
+    def slow_import() -> None:
+        wait_for(started)
+        time.sleep(2.1)
+        imported.touch()
+
+    during_imports(monkeypatch, slow_import)
+
+    compute = readiness.check()["compute"]
+
+    assert len(probe_processes) == 1
+    assert compute["cuda_healthy"] is True
+    assert compute["device"] == "cuda"
+    assert "cuda_error" not in compute
+
+
+def test_probe_still_runs_when_the_version_does_not_name_a_cuda_build(
+    snds_home: Path, monkeypatch: pytest.MonkeyPatch, probe_processes: list[subprocess.Popen]
+) -> None:
+    fake_torch_version(monkeypatch, "2.1.2")
+    monkeypatch.setattr(readiness, "_CUDA_PROBE", "print('{\"ok\": true}')")
+
+    assert readiness.check()["compute"]["cuda_healthy"] is True
+    assert len(probe_processes) == 1
+
+
+@pytest.mark.parametrize(
+    ("script", "error"),
+    [
+        ("raise RuntimeError('CUDA error')", "RuntimeError: CUDA error"),
+        ("import os; os._exit(7)", "exit 7"),
+        ("print('{\"ok\": false}')", "the CUDA kernel produced a wrong result"),
+        ("pass", "the CUDA kernel produced a wrong result"),
+    ],
+)
+def test_failed_probe_falls_back_to_the_cpu(
+    snds_home: Path,
+    fake_checkpoints: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    probe_processes: list[subprocess.Popen],
+    script: str,
+    error: str,
+) -> None:
+    install_all(snds_home, fake_checkpoints)
+    monkeypatch.setattr(readiness, "_CUDA_PROBE", script)
+
+    report = readiness.check()
+
+    assert report["ready"] is True
+    assert report["compute"]["cuda_available"] is True
+    assert report["compute"]["cuda_healthy"] is False
+    assert report["compute"]["device"] == "cpu"
+    assert report["compute"]["cuda_error"] == error
+
+
+def test_hung_probe_is_killed_at_the_timeout(
+    snds_home: Path,
+    fake_checkpoints: dict[str, bytes],
+    monkeypatch: pytest.MonkeyPatch,
+    probe_processes: list[subprocess.Popen],
+) -> None:
+    install_all(snds_home, fake_checkpoints)
+    monkeypatch.setattr(readiness, "CUDA_PROBE_TIMEOUT_SECONDS", 0.5)
+    monkeypatch.setattr(readiness, "_CUDA_PROBE", "import time; time.sleep(600)")
+
+    report = readiness.check()
+
+    assert report["ready"] is True
+    assert report["compute"]["device"] == "cpu"
+    assert report["compute"]["cuda_error"] == "timed out after 0.5 s"
+    assert report["compute"]["cuda_check_ms"] >= 500
+    assert_reaped(probe_processes[0])
+
+
+def test_probe_that_cannot_start_falls_back_to_the_cpu(
+    snds_home: Path, monkeypatch: pytest.MonkeyPatch, probe_processes: list[subprocess.Popen]
+) -> None:
+    def blocked(*_args, **_kwargs) -> None:
+        raise PermissionError("blocked")
+
+    monkeypatch.setattr(readiness.subprocess, "Popen", blocked)
+
+    compute = readiness.check()["compute"]
+
+    assert compute["cuda_healthy"] is False
+    assert compute["device"] == "cpu"
+    assert compute["cuda_error"] == "PermissionError: blocked"
+
+
+def test_probe_is_discarded_when_no_gpu_is_visible(
+    snds_home: Path, monkeypatch: pytest.MonkeyPatch, probe_processes: list[subprocess.Popen]
+) -> None:
+    fake_gpu(monkeypatch, available=False)
+    monkeypatch.setattr(readiness, "_CUDA_PROBE", "import time; time.sleep(600)")
+
+    compute = readiness.check()["compute"]
+
+    assert compute["cuda_available"] is False
+    assert compute["device"] == "cpu"
+    assert "cuda_check_ms" not in compute
+    assert "cuda_error" not in compute
+    assert_reaped(probe_processes[0])
+
+
+def test_probe_is_reaped_when_an_import_ends_the_check(
+    snds_home: Path,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    probe_processes: list[subprocess.Popen],
+) -> None:
+    started = tmp_path / "started"
+    monkeypatch.setattr(readiness, "_CUDA_PROBE", probe_script(started, "time.sleep(600)"))
+
+    def interrupted_import() -> None:
+        wait_for(started)
+        raise KeyboardInterrupt
+
+    during_imports(monkeypatch, interrupted_import)
+
+    with pytest.raises(KeyboardInterrupt):
+        readiness.check()
+
+    assert_reaped(probe_processes[0])
 
 
 @pytest.mark.skipif(
     os.environ.get("SNDS_RUN_CUDA_TESTS") != "1", reason="set SNDS_RUN_CUDA_TESTS=1 for a real GPU"
 )
 def test_real_cuda_probe() -> None:
-    assert REAL_PROBE_CUDA()["ok"] is True
+    with REAL_CUDA_PROBE() as probe:
+        assert probe.result()["ok"] is True
 
 
 def test_import_failure_is_reported_with_details(
