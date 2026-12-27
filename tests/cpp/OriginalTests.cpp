@@ -1764,49 +1764,121 @@ private:
                 basicFormats.registerBasicFormats();
                 return openCheckedReader (file, basicFormats);
             };
-            constexpr int mp3Frame = 1152; // what a new JUCE reader gets wrong, with no frames to skip
+            constexpr int mp3Frame = 1152;
             constexpr int chunks = 200;
             std::vector<float> left (mp3Frame), right (mp3Frame);
             float* channels[2] = { left.data(), right.data() };
-            std::vector<std::vector<float>> whole;
+            std::vector<float> whole;
             ReaderFrameSource healthy (open());
 
-            for (int i = 0; i < chunks; ++i)
+            for (int i = 0; i <= chunks; ++i)
             {
                 expect (healthy.read (static_cast<std::int64_t> (i) * mp3Frame, channels, mp3Frame));
-                whole.push_back (left);
+                whole.insert (whole.end(), left.begin(), left.end());
             }
 
             UnreadablePart part (file);
 
             // After an outage at chunk 100 all of the file is back, or all but a part that a new reader must pass.
-            for (const bool allBack : { true, false })
-            {
-                ReaderFrameSource source (open(), 0, -1, open);
-                int good = 0, misplaced = 0;
-
-                for (int i = 0; i < chunks; ++i)
+            // A new JUCE reader that is sent to a multiple of 1152 samples comes in one MP3 frame late.
+            for (const int shift : { 0, 1, 2 })
+                for (const bool allBack : { true, false })
                 {
-                    if (i == 100)
-                        expect (part.begin (0, file.getSize()));
+                    ReaderFrameSource source (open(), 0, -1, open);
+                    int good = 0, misplaced = 0;
 
-                    if (i == 120)
-                        expect (part.end() && (allBack || part.begin (file.getSize() / 8, 4096)));
-
-                    const bool read = source.read (static_cast<std::int64_t> (i) * mp3Frame, channels, mp3Frame);
-
-                    if (i > 121 && read) // the decoder starts up in the first chunk after an outage
+                    for (int i = 0; i < chunks; ++i)
                     {
-                        ++good;
-                        misplaced += left == whole[static_cast<size_t> (i)] ? 0 : 1;
+                        if (i == 100)
+                            expect (part.begin (0, file.getSize()));
+
+                        if (i == 120)
+                            expect (part.end() && (allBack || part.begin (file.getSize() / 8, 4096)));
+
+                        const auto start = static_cast<std::int64_t> (i) * mp3Frame + shift;
+                        const bool read = source.read (start, channels, mp3Frame);
+
+                        if (i > 121 && read) // the decoder starts up in the first chunk after an outage
+                        {
+                            ++good;
+                            misplaced += std::equal (left.begin(), left.end(), whole.begin() + start) ? 0 : 1;
+                        }
+                    }
+
+                    expectEquals (misplaced, 0, "shift " + juce::String (shift));
+                    expect (allBack ? good == chunks - 122 : true, juce::String (good) + " good reads");
+
+                    if (! allBack)
+                        expect (part.end());
+                }
+
+            // Two damaged frame headers. JUCE's decoder loses a few frames at each, but must not be seconds away.
+            juce::MemoryBlock bytes;
+            expect (file.loadFileAsData (bytes));
+            auto* const data = static_cast<juce::uint8*> (bytes.getData());
+            const auto damageAfter = [&] (size_t position)
+            {
+                constexpr int kbps[] = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 0 };
+
+                for (; position + 2000 < bytes.getSize(); ++position)
+                {
+                    const auto* const header = data + position;
+                    const auto next =
+                        static_cast<size_t> (144000 * kbps[header[2] >> 4] / 44100 + ((header[2] >> 1) & 1));
+
+                    if (header[0] == 0xff && header[1] == 0xfb && next > 4 && header[next] == 0xff
+                        && header[next + 1] == 0xfb)
+                    {
+                        data[position + 2] &= 0x0f; // no bit rate
+                        return true;
                     }
                 }
 
-                expectEquals (misplaced, 0);
-                expect (allBack ? good == chunks - 122 : true, juce::String (good) + " good reads");
+                return false;
+            };
+            expect (damageAfter (bytes.getSize() / 8) && damageAfter (bytes.getSize() / 4));
+            expect (file.replaceWithData (bytes.getData(), bytes.getSize()));
 
-                if (! allBack)
-                    expect (part.end());
+            for (const bool outage : { false, true })
+            {
+                ReaderFrameSource source (open(), 0, -1, open);
+                int good = 0, farAway = 0;
+
+                for (int i = 0; i < chunks; ++i)
+                {
+                    if (outage && i == 140)
+                        expect (part.begin (0, file.getSize()));
+
+                    if (outage && i == 145)
+                        expect (part.end());
+
+                    const bool read = source.read (static_cast<std::int64_t> (i) * mp3Frame, channels, mp3Frame);
+
+                    if (i < 150 || i % 10 != 0 || ! read)
+                        continue;
+
+                    constexpr int reach = 8 * mp3Frame;
+                    const auto expected = whole.begin() + i * mp3Frame;
+                    const auto from = expected - reach;
+                    const auto to = expected + std::min<std::int64_t> (reach, whole.end() - expected - 256);
+                    float closest = 1.0e9f;
+
+                    for (auto at = from; at < to; ++at)
+                    {
+                        float difference = 0.0f;
+
+                        for (int n = 0; n < 256 && difference < closest; ++n)
+                            difference += std::abs (at[n] - left[static_cast<size_t> (n)]);
+
+                        closest = std::min (closest, difference);
+                    }
+
+                    ++good;
+                    farAway += closest < 256 * 0.001f ? 0 : 1;
+                }
+
+                expect (good > 0, "it plays on after the damage");
+                expectEquals (farAway, 0, outage ? "damage, then an outage" : "damage only");
             }
         }
 

@@ -87,6 +87,10 @@ public:
     int getSourceChannelCount() const noexcept { return channels; }
 
 private:
+    /** Takes a new MP3 reader to a frame by decoding everything before it, which JUCE does anyway. Sent there
+        directly, it comes in one MP3 frame late at multiples of 1152 samples, and seconds early if a frame on
+        the way is damaged. Other formats need no walk. */
+    bool walkTo (juce::AudioFormatReader& fresh, float* const* scratch, std::int64_t firstFrame, int scratchFrames);
     bool readFrom (juce::AudioFormatReader& from, float* const* destination, std::int64_t firstFrame, int numFrames);
 
     std::unique_ptr<juce::AudioFormatReader> reader;

@@ -91,9 +91,7 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
             || fresh->sampleRate != reader->sampleRate || fresh->numChannels != reader->numChannels)
             return false;
 
-        // JUCE's MP3 reader comes in one MP3 frame late when a new one is sent to an exact multiple of 1152
-        // samples, so it is sent to the sample before.
-        if ((skip + first == 0 || readFrom (*fresh, targets, first - 1, 1)) && readFrom (*fresh, targets, first, count))
+        if (walkTo (*fresh, targets, first, count) && readFrom (*fresh, targets, first, count))
         {
             reader = std::move (fresh);
             lastReadFailed = false;
@@ -109,6 +107,31 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
 
     lastReadFailed = ! readFrom (*reader, targets, first, count);
     return ! lastReadFailed;
+}
+
+bool ReaderFrameSource::walkTo (juce::AudioFormatReader& fresh,
+                                float* const* scratch,
+                                std::int64_t firstFrame,
+                                int scratchFrames)
+{
+    if (! fresh.getFormatName().startsWithIgnoreCase ("MP3"))
+        return true;
+
+    auto* const checked = dynamic_cast<CheckedInputStream*> (fresh.input);
+    const auto end = skip + firstFrame;
+
+    for (std::int64_t position = 0; position < end; position += scratchFrames)
+    {
+        const auto count = static_cast<int> (std::min<std::int64_t> (scratchFrames, end - position));
+
+        // A damaged frame gives false here too, but the decoder finds its way after it. Missing data is the end.
+        fresh.read (scratch, std::min (channels, 2), position, count);
+
+        if (checked != nullptr && checked->takeFailure())
+            return false;
+    }
+
+    return true;
 }
 
 bool ReaderFrameSource::readFrom (juce::AudioFormatReader& from,
