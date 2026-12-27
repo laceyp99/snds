@@ -6,8 +6,10 @@
 
 #include <atomic>
 #include <cmath>
+#include <functional>
 #include <numbers>
 #include <thread>
+#include <utility>
 #include <vector>
 
 namespace snds
@@ -79,6 +81,30 @@ double largestStep (const std::vector<float>& samples, std::size_t from = 0)
     return largest;
 }
 
+/** Does something once in the middle of a callback, as a control thread running beside it would. */
+struct InterruptedStage final : StemMixStage
+{
+    explicit InterruptedStage (std::function<void()>& actionToTake)
+        : action (actionToTake)
+    {
+    }
+    void prepare (double sampleRate, int maxFrames) override { unity.prepare (sampleRate, maxFrames); }
+    void reset() noexcept override { unity.reset(); }
+
+    void process (const std::array<const float* const*, stemCount>& stems,
+                  float* const* output,
+                  int numFrames) noexcept override
+    {
+        unity.process (stems, output, numFrames);
+
+        if (auto now = std::exchange (action, nullptr))
+            now();
+    }
+
+    UnityStemMixStage unity;
+    std::function<void()>& action;
+};
+
 class TransportTests final : public juce::UnitTest
 {
 public:
@@ -99,6 +125,8 @@ public:
         testLoop();
         testSeekAtTheVeryEnd();
         testControlDuringACallback();
+        testPlayDuringTheLastCallback();
+        testSeekDuringTheFirstCallback();
         testLoopSeamIsClickFree();
         testSeeksAreClickFree();
         testConcurrentControl();
@@ -445,6 +473,83 @@ private:
         audio.join();
         expectEquals (lostPlays, 0);
         expectEquals (wrongPositions, 0);
+    }
+
+    void testPlayDuringTheLastCallback()
+    {
+        beginTest ("Transport: Play during the very callback that reaches the end starts the song again, and a seek "
+                   "made with it wins");
+        constexpr std::int64_t length = 44100;
+
+        // The fade-out (441 frames) meets the end inside a callback, exactly with one, and exactly with itself.
+        for (const auto& [target, framesLeft] : { std::pair { 0, 59 }, { 20000, 59 }, { 0, 64 }, { 0, 441 } })
+        {
+            const int fading = (framesLeft - 1) / 64 * 64; // whole callbacks between Pause and the last one
+            const int before = 1024 - fading;              // so that the last one takes a new chunk (of 256)
+            std::function<void()> action;
+            PlaybackEngine engine;
+            engine.setMixStageFactory ([&] { return std::make_unique<InterruptedStage> (action); });
+            engine.prepare (44100.0, 64);
+            expect (engine.load (makeMarkerSources (static_cast<int> (rate), length), length - before - framesLeft));
+            engine.play();
+            renderOffline (engine, before, 64);
+            engine.pause();
+            renderOffline (engine, fading, 64);
+            bool pressed = false;
+            action = [&, seekTo = target]
+            {
+                pressed = true;
+
+                if (seekTo > 0)
+                    engine.seek (seekTo);
+
+                engine.play();
+            };
+            renderOffline (engine, 64, 64);
+            expect (pressed && engine.isPlaying());
+            expectCleanStartAt (
+                renderOffline (engine, 8000, 64), target, "with " + juce::String (framesLeft) + " left");
+            expect (engine.isPlaying() && ! engine.hasReachedEnd());
+        }
+    }
+
+    void testSeekDuringTheFirstCallback()
+    {
+        beginTest ("Transport: a seek or stop during the first callback of a start fades out like any other");
+
+        for (const bool stops : { false, true })
+        {
+            std::function<void()> action;
+            PlaybackEngine engine;
+            engine.setMixStageFactory ([&] { return std::make_unique<InterruptedStage> (action); });
+            engine.prepare (44100.0, 512);
+            PlaybackSources sources;
+            sources.sampleRate = static_cast<int> (rate);
+            sources.lengthFrames = songLength;
+
+            for (auto& stem : sources.stems)
+                stem = std::make_unique<SyntheticSource> (
+                    static_cast<int> (rate), songLength, [] (std::int64_t, int) { return 0.1f; });
+
+            expect (engine.load (std::move (sources)));
+            engine.play();
+            action = [&]
+            {
+                if (stops)
+                    engine.stop();
+                else
+                    engine.seek (100000);
+
+                juce::Thread::sleep (20); // the prefetch thread sees a seek that went out
+            };
+            const auto rendered = renderOffline (engine, 8000, 512);
+            const auto loudest = *std::max_element (rendered.left.begin(), rendered.left.end());
+            const auto step = largestStep (rendered.left);
+            expect (action == nullptr && loudest > 0.3f);
+            expect (step < 1.5 * loudest / ramp, "largest step " + juce::String (step, 4));
+            expect (stops ? engine.getPositionFrames() == 0 && ! engine.isPlaying()
+                          : engine.getPositionFrames() > 100000);
+        }
     }
 
     void testLoopSeamIsClickFree()

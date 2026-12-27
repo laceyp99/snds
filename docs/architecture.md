@@ -174,7 +174,7 @@ block is silence and the callback moves on.
 
 | From -> to | Mechanism |
 |---|---|
-| message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
+| message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread (and by the audio thread, to start over after a Play that came just as the song ended) and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
 | audio -> message/UI/visuals | atomics only: `audible`, underrun count, `MeterStore` |
 | message <-> audio (transport state) | one atomic word: playing, position, buffering, at the end, stems standing in for the original. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
@@ -185,7 +185,9 @@ block is silence and the callback moves on.
 (the source frame time of the next device frame, read from the resampler). A seek is one new
 generation in the shared `SeekTarget`: it reaches every stream or none. While playing, the audio
 thread fades out (10 ms), publishes the seek itself, and every stream refills; playback resumes
-only when all streams hold safe read-ahead (250 ms). Each chunk is read from all streams or from
+only when all streams hold safe read-ahead (250 ms). While nothing sounds, the message thread publishes it;
+a callback says that it may sound before it looks for a seek, so the two never both leave it to the other and
+the streams never jump under a callback that is already playing. Each chunk is read from all streams or from
 none, so an underrun is silence plus a re-buffer, never skew.
 
 **The original never holds up the stem mix.** It is in the lockstep above only while it keeps up. When

@@ -409,12 +409,8 @@ struct PlaybackEngine::Session
     /** Renders `numFrames` device frames into two (pre-cleared) channels. */
     void render (float* left, float* right, int numFrames, bool wantPlaying) noexcept
     {
-        // A seek waits for the fade-out of what is playing; when silent it goes out at once.
+        // A seek waits for the fade-out of what is playing.
         const bool fadesForSeek = rampIndex > 0 && seek.isWaiting();
-
-        if (rampIndex == 0)
-            seek.publish();
-
         const int target = (wantPlaying && ! fadesForSeek) ? rampLength : 0;
 
         if (rampIndex == 0 && target == 0)
@@ -532,6 +528,10 @@ struct PlaybackEngine::Session
         const float* finalInput[2] = { left, right };
         float* finalOutput[2] = { left, right };
         outputLimiter.process (finalInput, finalOutput, produced);
+
+        // A fade-out that used up the song has reached its end, so a Play from here on starts over.
+        if (target == 0 && ! looping.load (std::memory_order_relaxed) && currentFrame() >= length)
+            atEnd = true;
 
         // Where the audio just stopped dead, the next start must fade in again.
         if (! ready || atEnd)
@@ -726,8 +726,8 @@ void PlaybackEngine::requestSeek (std::int64_t frame)
         });
 
     // If nothing is sounding the audio thread is not touching the streams: go now, so the
-    // read-ahead fills even while paused or with no device running.
-    if (! audible.load (std::memory_order_acquire))
+    // read-ahead fills even while paused or with no device running. (See process() for the order.)
+    if (! audible.load (std::memory_order_seq_cst))
         session->publishSeek();
 }
 
@@ -814,7 +814,7 @@ int PlaybackEngine::getReadFailureCount() const noexcept
     return total;
 }
 
-void PlaybackEngine::publishStatus (const Session& current, Transport before) noexcept
+void PlaybackEngine::publishStatus (const Session& current, Transport before, bool wasPlaying) noexcept
 {
     audible.store (current.rampIndex > 0, std::memory_order_release);
     underruns.store (current.underrunCount.load (std::memory_order_relaxed), std::memory_order_relaxed);
@@ -828,7 +828,7 @@ void PlaybackEngine::publishStatus (const Session& current, Transport before) no
         now.position = static_cast<std::uint64_t> (current.currentFrame());
         now.buffering = ! current.ready;
         now.atEnd = current.atEnd;
-        now.playing = before.playing && ! current.atEnd;
+        now.playing = before.playing && ! (wasPlaying && current.atEnd); // a Play not acted on yet stands
     }
 
     transport.compare_exchange_strong (before, now, std::memory_order_release, std::memory_order_relaxed);
@@ -847,8 +847,25 @@ void PlaybackEngine::process (float* const* output, int numChannels, int numFram
     if (! lock.isLocked() || session == nullptr)
         return;
 
+    // Said before anything sounds, and before looking for a seek: either this callback sees a seek made just now
+    // and starts there, or the control thread sees this and leaves the seek to the audio thread, which fades out
+    // first. Otherwise the streams would jump in the middle of the first callback's fade-in.
+    const bool mayPlay = transport.load (std::memory_order_acquire).playing;
+
+    if (mayPlay)
+        audible.store (true, std::memory_order_seq_cst);
+
+    // While silent a seek goes out at once.
+    if (session->rampIndex == 0)
+        session->seek.publish();
+
+    // Read after the seek: whoever sees the seek of a Stop also sees that it paused.
     const auto before = transport.load (std::memory_order_acquire);
-    const bool wantPlaying = before.playing;
+    const bool wantPlaying = mayPlay && before.playing;
+
+    // Play came during the callback that reached the end, before play() could know: start over.
+    if (wantPlaying && session->atEnd)
+        session->seek.requestAfter (session->generation, 0);
 
     if (numChannels >= 2)
     {
@@ -871,7 +888,7 @@ void PlaybackEngine::process (float* const* output, int numChannels, int numFram
         }
     }
 
-    publishStatus (*session, before);
+    publishStatus (*session, before, wantPlaying);
 }
 
 bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs, bool includingOriginal)

@@ -42,11 +42,28 @@ public:
     /** The last request, whether it went out or not. */
     Value loadRequested() const noexcept { return unpack (requested.load (std::memory_order_acquire)); }
 
-    /** Asks for a new position. Control thread only: two threads could give their requests the same number,
-        and one would be lost. */
+    /** Asks for a new position. Safe from several threads: every request gets its own number. */
     void request (std::int64_t frame) noexcept
     {
-        requested.store (pack ({ loadRequested().generation + 1, frame }), std::memory_order_release);
+        auto current = requested.load (std::memory_order_relaxed);
+
+        // Sequentially consistent, like the load in publish(): see PlaybackEngine::process().
+        while (! requested.compare_exchange_weak (current,
+                                                  pack ({ unpack (current).generation + 1, frame }),
+                                                  std::memory_order_seq_cst,
+                                                  std::memory_order_relaxed))
+        {
+        }
+    }
+
+    /** Asks for a new position, unless there was another request after `generation`. */
+    void requestAfter (std::uint32_t generation, std::int64_t frame) noexcept
+    {
+        auto current = requested.load (std::memory_order_relaxed);
+
+        if (unpack (current).generation == generation)
+            requested.compare_exchange_strong (
+                current, pack ({ generation + 1, frame }), std::memory_order_release, std::memory_order_relaxed);
     }
 
     /** True while the last request has not gone out. */
@@ -56,7 +73,7 @@ public:
         thread, or the audio thread once a seek's fade-out has finished). */
     void publish() noexcept
     {
-        const auto next = loadRequested();
+        const auto next = unpack (requested.load (std::memory_order_seq_cst));
         auto current = word.load (std::memory_order_relaxed);
 
         while (isNewer (next, unpack (current)))

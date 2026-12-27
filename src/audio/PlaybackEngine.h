@@ -207,7 +207,7 @@ private:
         }
     }
 
-    void publishStatus (const Session& session, Transport before) noexcept;
+    void publishStatus (const Session& session, Transport before, bool wasPlaying) noexcept;
     void requestSeek (std::int64_t frame);
     static void retire (std::unique_ptr<Session> session);
 

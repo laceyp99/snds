@@ -477,6 +477,10 @@ private:
 
             if (produced == limit)
             {
+                if (const auto raw = state.start + output.frameOf (state.emitted);
+                    target == 0 && ! now.looping && raw > 0 && raw % now.length == 0)
+                    state.atEnd = true; // the fade-out used up the song
+
                 finish (std::move (state), produced);
                 continue;
             }
