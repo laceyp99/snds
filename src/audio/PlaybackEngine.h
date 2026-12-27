@@ -43,7 +43,8 @@ struct PlaybackConfig
       - process() is the audio callback. It does not allocate, lock (it only try-locks the
         short session swap), touch files, log, or call the worker or renderer.
       - everything else is for the message thread (or a test driving the engine offline).
-      - the prefetch thread owned by the loaded song does the file reads.
+      - two prefetch threads owned by the loaded song do the file reads: one for the stems, one for
+        the original.
 
     Underruns: if any stream cannot supply the next chunk, nothing is consumed from any
     stream, the block's remainder is silent, the underrun is counted, and the engine waits for
@@ -100,6 +101,13 @@ public:
     // the aligned signals never add up to more than either.
 
     bool hasOriginal() const noexcept { return originalPresent.load (std::memory_order_acquire); }
+
+    /** Adds the original to a song that was loaded without one. The transport, the loop and the
+        sound are untouched, playing or paused: the stream starts at the playhead on its own thread
+        and joins the stems once it holds safe read-ahead. Until then, choosing it while playing keeps the
+        stem mix sounding, and a start waits for it. Returns false if no song is loaded, it has
+        an original already, or the sample rates differ. */
+    bool attachOriginal (std::unique_ptr<FrameSource> source);
 
     /** Returns false (and stays on the stem mix) if there is no original. */
     bool setOriginalSelected (bool shouldPlayOriginal);

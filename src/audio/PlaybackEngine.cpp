@@ -33,11 +33,12 @@ struct PlaybackEngine::Session
           seek (startFrame),
           sourceRate (sources.sampleRate),
           length (sources.lengthFrames),
-          prefetch ("SNDS prefetch")
+          prefetch ("SNDS prefetch"),
+          originalPrefetch ("SNDS original prefetch")
     {
         looping.store (loop);
 
-        const auto ringFrames =
+        ringFrames =
             std::max (2 * config.ioChunkFrames, static_cast<int> (std::ceil (sourceRate * config.readAheadSeconds)));
 
         for (size_t i = 0; i < stems.size(); ++i)
@@ -47,14 +48,13 @@ struct PlaybackEngine::Session
             prefetch.add (*stems[i]);
         }
 
+        for (auto& channel : originalBuffer)
+            channel.assign (static_cast<size_t> (config.chunkFrames), 0.0f);
+
         if (sources.original != nullptr)
         {
-            original = std::make_unique<PrefetchStream> (
-                std::move (sources.original), seek, length, ringFrames, config.ioChunkFrames, &looping);
-            prefetch.add (*original);
-
-            for (auto& channel : originalBuffer)
-                channel.assign (static_cast<size_t> (config.chunkFrames), 0.0f);
+            addOriginal (std::move (sources.original));
+            originalJoined = true; // from the first frame: it starts together with the stems
         }
 
         abFade = std::max (2, static_cast<int> (std::lround (sourceRate * abFadeSeconds)));
@@ -79,6 +79,23 @@ struct PlaybackEngine::Session
         prepareResampler (deviceRate);
     }
 
+    /** Control thread, at most once per session. The original has its own prefetch thread, so it can
+        be added while the stems play and finding the playhead in it never holds up their reads. */
+    void addOriginal (std::unique_ptr<FrameSource> source)
+    {
+        originalStream = std::make_unique<PrefetchStream> (
+            std::move (source), seek, length, ringFrames, config.ioChunkFrames, &looping, stems[0].get());
+        originalPrefetch.add (*originalStream);
+        originalPrefetch.start();
+        original.store (originalStream.get(), std::memory_order_release);
+    }
+
+    void notifyPrefetch()
+    {
+        prefetch.notify();
+        originalPrefetch.notify();
+    }
+
     void prepareResampler (double deviceRate)
     {
         resampler.prepare (sourceRate, deviceRate, config.chunkFrames);
@@ -97,13 +114,13 @@ struct PlaybackEngine::Session
 
     std::size_t reservedBytes() const
     {
-        std::size_t bytes = sizeof (float) * 2 * static_cast<std::size_t> (config.chunkFrames) * (stemCount + 2);
+        std::size_t bytes = sizeof (float) * 2 * static_cast<std::size_t> (config.chunkFrames) * (stemCount + 3);
 
         for (const auto& stream : stems)
             bytes += stream->getReservedBytes();
 
-        if (original != nullptr)
-            bytes += original->getReservedBytes() + sizeof (float) * 2 * static_cast<std::size_t> (config.chunkFrames);
+        if (originalStream != nullptr)
+            bytes += originalStream->getReservedBytes();
 
         return bytes
              + sizeof (float) * 2
@@ -122,7 +139,7 @@ struct PlaybackEngine::Session
         if (frame >= 0)
         {
             seek.publish (frame);
-            prefetch.notify();
+            notifyPrefetch();
         }
     }
 
@@ -150,19 +167,42 @@ struct PlaybackEngine::Session
         outputLimiter.reset();
     }
 
+    int safeReadAhead() const noexcept
+    {
+        return static_cast<int> (
+            std::min<std::int64_t> (safeFrames, std::max<std::int64_t> (0, length - readPosition)));
+    }
+
+    /** Audio thread: an original added mid-song takes part once it has reached the stems' frame with
+        safe read-ahead. From then on it is read in lockstep, and waited for, like a stem. */
+    void joinOriginal() noexcept
+    {
+        if (originalJoined)
+            return;
+
+        if (auto* stream = original.load (std::memory_order_acquire))
+            originalJoined =
+                stream->catchUp (generation, pushedReal) && stream->available (generation) >= safeReadAhead();
+    }
+
     bool hasSafeReadAhead() noexcept
     {
-        const auto needed =
-            static_cast<int> (std::min<std::int64_t> (safeFrames, std::max<std::int64_t> (0, length - readPosition)));
+        const auto needed = safeReadAhead();
+        joinOriginal();
 
         for (auto& stream : stems)
             if (stream->available (generation) < needed)
                 return false;
 
-        if (original != nullptr && original->available (generation) < needed)
-            return false;
+        if (originalJoined)
+            return original.load (std::memory_order_relaxed)->available (generation) >= needed;
 
-        return true;
+        return ! waitsForOriginal(); // not there yet: only a listener who chose it waits
+    }
+
+    bool waitsForOriginal() const noexcept
+    {
+        return ! originalJoined && originalWanted.load (std::memory_order_relaxed);
     }
 
     //==============================================================================
@@ -182,7 +222,9 @@ struct PlaybackEngine::Session
             if (stream->available (generation) < count)
                 return seek.load().generation == generation ? Pull::starved : Pull::seekRaced;
 
-        if (original != nullptr && original->available (generation) < count)
+        joinOriginal();
+
+        if (originalJoined && original.load (std::memory_order_relaxed)->available (generation) < count)
             return seek.load().generation == generation ? Pull::starved : Pull::seekRaced;
 
         std::array<const float* const*, stemCount> inputs {};
@@ -213,12 +255,15 @@ struct PlaybackEngine::Session
         cosine), so correlated, aligned signals cannot add up to a louder one. */
     void applyReference (float* const* mixed, int count) noexcept
     {
-        if (original == nullptr)
+        if (! originalJoined)
+        {
+            abIndex = 0; // the stem mix is what sounds, so a choice already made fades in from it on joining
             return;
+        }
 
         float* originalChannels[2] = { originalBuffer[0].data(), originalBuffer[1].data() };
 
-        if (! original->read (generation, originalChannels, count))
+        if (! original.load (std::memory_order_relaxed)->read (generation, originalChannels, count))
             return;
 
         const int goal = originalWanted.load (std::memory_order_relaxed) ? abFade : 0;
@@ -361,8 +406,13 @@ struct PlaybackEngine::Session
             return;
 
         // Starting from silence there is nothing to crossfade from: begin on the chosen mix.
-        if (rampIndex == 0 && original != nullptr)
+        if (rampIndex == 0)
+        {
             abIndex = originalWanted.load (std::memory_order_relaxed) ? abFade : 0;
+
+            if (waitsForOriginal())
+                ready = false;
+        }
 
         adoptSeekTarget();
 
@@ -483,15 +533,18 @@ struct PlaybackEngine::Session
     const std::int64_t length;
 
     std::array<std::unique_ptr<PrefetchStream>, stemCount> stems;
-    std::unique_ptr<PrefetchStream> original; // null when there is no usable original
+    std::unique_ptr<PrefetchStream> originalStream;    // owned by the control thread; set at most once
+    std::atomic<PrefetchStream*> original { nullptr }; // what the audio thread sees of it
     std::array<std::vector<float>, 2> originalBuffer;
     std::atomic<bool> originalWanted { false };
     int abFade = 2;
     int abIndex = 0; // 0 stem mix .. abFade original
     PrefetchThread prefetch;
+    PrefetchThread originalPrefetch;
     std::unique_ptr<StemMixStage> mix;
     Resampler resampler;
     dsp::MasterStage outputLimiter;
+    int ringFrames = 0;
     int safeFrames = 0;
     int tailPadding = 0;
     int wrapFade = 2;
@@ -518,6 +571,7 @@ struct PlaybackEngine::Session
     bool ending = false;
     bool ready = false;
     bool atEnd = false;
+    bool originalJoined = false; // the original is read in lockstep with the stems
 };
 
 //==============================================================================
@@ -586,7 +640,7 @@ bool PlaybackEngine::load (PlaybackSources sources, std::int64_t startFrame)
         lengthFrames.store (session->length);
         sourceRate.store (session->sourceRate);
         reservedBytes.store (session->reservedBytes() + 2 * sizeof (float) * static_cast<std::size_t> (maxBlock));
-        originalPresent.store (session->original != nullptr);
+        originalPresent.store (session->originalStream != nullptr);
         originalSelected.store (false);
         positionFrames.store (startFrame);
         playing.store (false);
@@ -680,9 +734,22 @@ void PlaybackEngine::deviceStopped()
         session->silenceAfterDeviceStop();
 }
 
+bool PlaybackEngine::attachOriginal (std::unique_ptr<FrameSource> source)
+{
+    if (session == nullptr || session->originalStream != nullptr || source == nullptr
+        || source->getSampleRate() != session->sourceRate)
+        return false;
+
+    const auto before = session->reservedBytes();
+    session->addOriginal (std::move (source));
+    reservedBytes.fetch_add (session->reservedBytes() - before, std::memory_order_relaxed);
+    originalPresent.store (true, std::memory_order_release);
+    return true;
+}
+
 bool PlaybackEngine::setOriginalSelected (bool shouldPlayOriginal)
 {
-    if (session == nullptr || session->original == nullptr)
+    if (session == nullptr || session->originalStream == nullptr)
         return false;
 
     originalSelected.store (shouldPlayOriginal, std::memory_order_release);
@@ -697,7 +764,7 @@ void PlaybackEngine::setLooping (bool shouldLoop)
     if (session != nullptr)
     {
         session->looping.store (shouldLoop, std::memory_order_release);
-        session->prefetch.notify();
+        session->notifyPrefetch();
     }
 }
 
@@ -783,13 +850,13 @@ bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs)
     {
         // A seek that went out already, or one the audio thread has yet to publish.
         const auto generation = session->seek.load().generation;
-        session->prefetch.notify();
+        session->notifyPrefetch();
         bool satisfied = true;
 
-        if (session->original != nullptr)
+        if (const auto* original = session->originalStream.get())
             satisfied = satisfied
-                     && (session->original->peekAvailable (generation) >= required
-                         || (! isLooping() && session->original->hasReachedLimit (generation)));
+                     && (original->peekAvailable (generation) >= required
+                         || (! isLooping() && original->hasReachedLimit (generation)));
 
         for (const auto& stream : session->stems)
             satisfied = satisfied
