@@ -867,7 +867,7 @@ void SongSession::locateFinished (const FingerprintResult& result, const juce::F
                      "locate_mismatch");
 
     if (! result.ok())
-        return fail ("That file can't be read.", result.error, {}, "fingerprint_failed");
+        return fail ("That file can't be read.", result.error, {}, "locate_mismatch"); // offers Locate again
 
     if (! opened || result.fingerprint.cacheKey() != opened->entry.key)
         return fail ("That is not the original of this song.",

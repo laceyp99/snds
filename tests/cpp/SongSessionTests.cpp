@@ -860,6 +860,12 @@ private:
         expectEquals (rig.session->status().failureCode, juce::String ("locate_mismatch"));
         expect (! rig.session->openSong()->originalAvailable);
 
+        // A file that is gone: also a Locate failure, so the banner offers Locate again and not an import.
+        rig.session->dismissFailure();
+        rig.session->locateOriginal (workRoot.child ("elsewhere\\gone.wav"));
+        expect (rig.queue.pumpUntil ([&] { return rig.session->status().state == State::failed; }));
+        expectEquals (rig.session->status().failureCode, juce::String ("locate_mismatch"));
+
         // The real original, renamed and moved: accepted by its content.
         rig.session->dismissFailure();
         const auto opensBefore = rig.opens;
