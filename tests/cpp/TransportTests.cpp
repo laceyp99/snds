@@ -71,16 +71,6 @@ PlaybackSources makeToneSources (int sourceRate, std::int64_t frames)
     return sources;
 }
 
-double largestStep (const std::vector<float>& samples, std::size_t from = 0)
-{
-    double largest = 0.0;
-
-    for (auto i = from + 1; i < samples.size(); ++i)
-        largest = std::max (largest, std::abs (static_cast<double> (samples[i]) - samples[i - 1]));
-
-    return largest;
-}
-
 /** Does something once in the middle of a callback, as a control thread running beside it would. */
 struct InterruptedStage final : StemMixStage
 {

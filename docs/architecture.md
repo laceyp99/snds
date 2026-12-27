@@ -200,7 +200,8 @@ thread carries on from there, so the frames missed during a long stall are never
 while it is behind keeps the stem mix playing and crossfades when it rejoins. Until then the engine reports
 `isStemMixStandingIn()` and the player says "Original still loading. Playing the stems."; from storage slower
 than playback that can last. Stems that stand in go on doing so through a seek, pause and play, or a change of
-device. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
+device, unless the original is back when the sound starts again: then the start is on it, and what the converter
+still holds of the stems (a few milliseconds) passes in silence. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
 flash of the stems, and an original that stalls while it is heard is an underrun like any other.
 
 Failed reads are kept apart from silence. The stream marks where the last read that failed ends, and an

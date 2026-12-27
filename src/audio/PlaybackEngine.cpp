@@ -154,7 +154,7 @@ struct PlaybackEngine::Session
         pushedReal = 0;
         paddingPushed = 0;
         wrapFadeInProgress = wrapFade;
-        abIndex = startingMix(); // no crossfade after a seek
+        muted = 0;
         ending = false;
         atEnd = false;
         ready = false;
@@ -202,11 +202,25 @@ struct PlaybackEngine::Session
         return rampIndex > 0 && standingIn && originalWanted.load (std::memory_order_relaxed);
     }
 
-    /** Audio thread: where the crossfade is at a start from silence: on the chosen mix. If the stems already
-        stood in for the original they go on doing so, rather than fall silent until it has caught up. */
-    int startingMix() const noexcept
+    /** Audio thread: a start from silence is on the chosen mix, with nothing to crossfade from. If the stems
+        stood in for the original and it is still not back, they go on doing so rather than fall silent. */
+    void chooseStartingMix() noexcept
     {
-        return originalWanted.load (std::memory_order_relaxed) && ! standingIn ? abFade : 0;
+        if (standingIn)
+        {
+            joinOriginal();
+            standingIn = ! originalJoined;
+        }
+
+        const int start = originalWanted.load (std::memory_order_relaxed) && ! standingIn ? abFade : 0;
+
+        if (start != abIndex)
+            muted = outputFramesHeld(); // what the converter still holds is of the other mix
+
+        abIndex = start;
+
+        if (hearsOriginal() && ! originalJoined)
+            ready = false;
     }
 
     /** Audio thread: whether the stems may go on, given what the original holds. An original that is
@@ -373,15 +387,17 @@ struct PlaybackEngine::Session
         paddingPushed += count;
     }
 
+    /** Device frames up to the end of the real source frames that were pushed. */
+    std::int64_t outputFramesHeld() const noexcept
+    {
+        const auto held = (static_cast<double> (pushedReal) - resampler.getNextOutputTime()) / resampler.getRatio();
+        return std::max<std::int64_t> (0, static_cast<std::int64_t> (std::ceil (held - 1.0e-6)));
+    }
+
     /** Device frames still to come once all real source frames are pushed; unlimited before. */
     std::int64_t remainingOutputFrames() const noexcept
     {
-        if (! ending)
-            return std::numeric_limits<std::int64_t>::max();
-
-        const auto remaining =
-            (static_cast<double> (pushedReal) - resampler.getNextOutputTime()) / resampler.getRatio();
-        return std::max<std::int64_t> (0, static_cast<std::int64_t> (std::ceil (remaining - 1.0e-6)));
+        return ending ? outputFramesHeld() : std::numeric_limits<std::int64_t>::max();
     }
 
     /** The transport clock in song frames. */
@@ -427,16 +443,10 @@ struct PlaybackEngine::Session
         if (rampIndex == 0 && target == 0)
             return;
 
-        // Starting from silence there is nothing to crossfade from.
-        if (rampIndex == 0)
-        {
-            abIndex = startingMix();
-
-            if (hearsOriginal() && ! originalJoined)
-                ready = false;
-        }
-
         adoptSeekTarget();
+
+        if (rampIndex == 0)
+            chooseStartingMix();
 
         if (! ready)
         {
@@ -514,7 +524,12 @@ struct PlaybackEngine::Session
         {
             float gain;
 
-            if (rampIndex < target)
+            if (muted > 0)
+            {
+                gain = 0.0f;
+                --muted;
+            }
+            else if (rampIndex < target)
             {
                 gain = gainAt (++rampIndex);
             }
@@ -592,7 +607,8 @@ struct PlaybackEngine::Session
     std::int64_t pushedReal = 0;    // real source frames fed to the resampler since the last seek
     int paddingPushed = 0;
     int wrapFadeInProgress = 0;
-    int rampIndex = 0; // 0 silent .. rampLength full
+    int rampIndex = 0;      // 0 silent .. rampLength full
+    std::int64_t muted = 0; // device frames to pass in silence before the fade-in begins
     bool ending = false;
     bool ready = false;
     bool atEnd = false;

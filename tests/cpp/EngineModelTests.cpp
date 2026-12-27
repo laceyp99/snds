@@ -148,6 +148,7 @@ struct Conditions
     bool originalWanted = false;
     bool stemsArrived = true;
     bool originalArrived = true;
+    bool originalBack = true;     // enough of it to start on, if it was behind
     bool originalReadable = true; // and none of it is silence in place of what could not be read
     const Output* output = nullptr;
 };
@@ -168,9 +169,10 @@ struct Model
     std::int64_t taken = 0;   // song frames taken since then
     std::int64_t waitingSeek = -1;
     std::int64_t position = 0;
-    int gain = 0;         // 0 silent .. Output::ramp
-    int blend = 0;        // 0 stem mix .. fade original
-    int sinceWrap = seam; // frames since the loop seam
+    int gain = 0;                 // 0 silent .. Output::ramp
+    int blend = 0;                // 0 stem mix .. fade original
+    std::int64_t silentUntil = 0; // what was taken before a start on another mix is not heard
+    int sinceWrap = seam;         // frames since the loop seam
     int underruns = 0;
     bool playing = false;
     bool adopted = false; // something was rendered since the last seek
@@ -187,7 +189,7 @@ struct Model
     void jumpTo (std::int64_t frame)
     {
         next = start = position = frame;
-        emitted = taken = 0;
+        emitted = taken = silentUntil = 0;
         gain = 0;
         sinceWrap = seam;
         adopted = ready = ending = atEnd = false;
@@ -378,7 +380,7 @@ public:
     // How often each situation really came up.
     float largestError = 0.0f;
     std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0, startsStandingIn = 0,
-                 chunksFailed = 0;
+                 chunksFailed = 0, startsBack = 0;
 
 private:
     struct Branch
@@ -424,25 +426,51 @@ private:
             if (! model.ready && model.sinceWrap == 0 && ! now.looping)
                 model.next = now.length; // the lap that was about to begin is not wanted any more
 
-            // A start is on the chosen mix, unless the stems stood in for the original before: they go on.
-            model.blend = now.originalWanted && ! model.standingIn ? fade : 0;
-            startsStandingIn += now.originalWanted && model.standingIn ? 1 : 0;
             model.adopted = true;
+        }
+
+        const int limit = target == 0 ? std::min (numFrames, model.gain) : numFrames;
+        std::vector<Branch> open;
+
+        const auto start = [&] (Model started, int blend)
+        {
+            // Only the chosen mix is heard, from its first frame on.
+            if (blend != started.blend)
+                started.silentUntil = started.taken;
+
+            started.blend = blend;
 
             // A start waits for its read-ahead: the stems, and the original only if it is to be heard.
-            if (! now.stemsArrived || (model.blend > 0 && ! now.originalArrived))
+            if (! now.stemsArrived || (blend > 0 && ! now.originalArrived))
             {
-                auto waiting = model;
+                auto waiting = started;
                 waiting.ready = false;
                 finish (std::move (waiting), 0);
                 ++blocksWaiting;
             }
 
-            model.ready = true;
-        }
+            started.ready = true;
+            open.push_back ({ std::move (started) });
+        };
 
-        const int limit = target == 0 ? std::min (numFrames, model.gain) : numFrames;
-        std::vector<Branch> open { { std::move (model) } };
+        if (model.gain > 0)
+            open.push_back ({ std::move (model) });
+        else if (! now.originalWanted || ! model.standingIn)
+            start (std::move (model), now.originalWanted ? fade : 0);
+        else
+        {
+            // The stems stood in for the original. They go on only if it is not back, or if nothing is left of it.
+            if (! now.originalBack || (model.next >= now.length && ! now.looping))
+            {
+                start (model, 0);
+                ++startsStandingIn;
+            }
+            else
+                ++startsBack;
+
+            model.standingIn = false;
+            start (std::move (model), fade);
+        }
 
         while (! open.empty())
         {
@@ -456,10 +484,12 @@ private:
             for (; produced < limit && matches && (state.canEmit (output) || std::exchange (goesOn, false));
                  ++count, ++produced)
             {
-                if (state.gain < target)
+                const bool silent = state.emitted * output.down < state.silentUntil * output.up;
+
+                if (state.gain < target && ! silent)
                     ++state.gain;
 
-                const auto gain = static_cast<float> (state.gain) / static_cast<float> (output.ramp);
+                const auto gain = silent ? 0.0f : static_cast<float> (state.gain) / static_cast<float> (output.ramp);
 
                 if (state.gain > target)
                     --state.gain;
@@ -583,12 +613,14 @@ public:
         logMessage (juce::String (last - first + 1) + " seeds: " + juce::String (sounding / rate) + " s of sound, "
                     + juce::String (blended) + " crossfaded frames, " + juce::String (waits) + " waiting blocks, "
                     + juce::String (kept) + " chunks of stem mix while the original was behind, "
-                    + juce::String (stoodIn) + " starts with the stems still standing in, " + juce::String (unread)
-                    + " chunks heard that may be failed reads, " + juce::String (underruns)
-                    + " underruns; largest difference " + juce::String (largestError * 1.0e6f, 1) + "e-6");
+                    + juce::String (stoodIn) + " starts with the stems still standing in, " + juce::String (startedBack)
+                    + " with the original back, " + juce::String (unread) + " chunks heard that may be failed reads, "
+                    + juce::String (underruns) + " underruns; largest difference "
+                    + juce::String (largestError * 1.0e6f, 1) + "e-6");
 
         if (chosen.isEmpty())
-            expect (blended > 0 && waits > 0 && kept > 0 && stoodIn > 0 && unread > 0 && underruns > 0,
+            expect (blended > 0 && waits > 0 && kept > 0 && stoodIn > 0 && startedBack > 0 && unread > 0
+                        && underruns > 0,
                     "the run covered what it is for");
 
         testRacingCallback();
@@ -824,6 +856,7 @@ private:
                 now.originalArrived = arrived && originalCurrent;
                 originalCurrent = arrived && (originalCurrent || catchesUp);
                 const bool readable = ! original->failing && playedSinceFailure >= readAhead + chunk;
+                now.originalBack = arrived && readable;
                 now.originalReadable = readable && originalJoinable;
                 originalJoinable = readable && arrived && (originalJoinable || catchesUp);
 
@@ -842,6 +875,20 @@ private:
                 if (! wait && now.originalWanted)
                     juce::Thread::sleep (random.nextInt (50) == 0 ? 1 : 0); // let some reads arrive, not all
             }
+        };
+
+        const auto choose = [&] (bool wantsOriginal)
+        {
+            now.originalWanted = wantsOriginal;
+            note (wantsOriginal ? "original" : "mix");
+            engine.setOriginalSelected (wantsOriginal);
+        };
+
+        const auto play = [&]
+        {
+            note ("play");
+            engine.play();
+            oracle.apply ([&] (Model& model) { model.play (now); });
         };
 
         for (int step = 0; step < 150 && problem.isEmpty(); ++step)
@@ -873,11 +920,7 @@ private:
                 case 7:
                 case 8:
                     if (attached)
-                    {
-                        now.originalWanted = ! now.originalWanted;
-                        note (now.originalWanted ? "original" : "mix");
-                        engine.setOriginalSelected (now.originalWanted);
-                    }
+                        choose (! now.originalWanted);
                     break;
                 case 9:
                     note ("pause");
@@ -907,9 +950,27 @@ private:
                     break;
                 case 21:
                 case 22:
-                    original->failing = ! original->failing;
-                    playedSinceFailure = 0;
+                    if (original->failing.exchange (random.nextInt (3) == 0) || original->failing)
+                        playedSinceFailure = 0;
+
                     note (original->failing ? "original-fails" : "original-reads");
+                    break;
+                case 23:
+                    if (attached && ! stems->stalled)
+                    {
+                        note ("original-back-in-a-pause");
+                        choose (false);
+                        play();
+                        original->stalled = true;
+                        run (50, 512); // more than the read-ahead
+                        choose (true);
+                        run (1, 512);
+                        engine.pause();
+                        oracle.apply ([] (Model& model) { model.playing = false; });
+                        run (2, 512);
+                        original->stalled = false;
+                        waitForOriginal = true;
+                    }
                     break;
                 case 15:
                     original->slow = random.nextBool();
@@ -954,11 +1015,7 @@ private:
             }
 
             if (! engine.isPlaying() && random.nextInt (3) > 0)
-            {
-                note ("play");
-                engine.play();
-                oracle.apply ([&] (Model& model) { model.play (now); });
-            }
+                play();
 
             const int sizes[] { 64, 441, 512, 1024, 1 + random.nextInt (1024) };
             run (1 + random.nextInt (16), sizes[random.nextInt (5)]);
@@ -993,6 +1050,7 @@ private:
         kept += oracle.mixKept;
         stoodIn += oracle.startsStandingIn;
         unread += oracle.chunksFailed;
+        startedBack += oracle.startsBack;
         underruns += engine.getUnderrunCount();
         return problem.isEmpty() ? problem : problem + "; last:" + history;
     }
@@ -1001,7 +1059,8 @@ private:
         Output (rate), Output (48000), Output (96000), Output (22050), Output (32000)
     }; // taken in turn
     float largestError = 0.0f;
-    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, unread = 0, underruns = 0;
+    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, unread = 0, startedBack = 0,
+                 underruns = 0;
 };
 
 EngineModelTests engineModelTests;

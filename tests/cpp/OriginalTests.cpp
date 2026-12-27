@@ -596,12 +596,13 @@ public:
         testSeekDuringStall();
         testChoosingAStalledOriginal();
         testStandingInGoesOn();
+        testStartOnAnOriginalThatIsBack();
         testJoiningNearTheLoopSeam();
         testStallWhileHeard();
         testUnloadDuringStall();
         testFailedReads();
-        testUnreadableFiles();
         testShareDrops();
+        testUnreadableFiles();
     }
 
 private:
@@ -1021,7 +1022,8 @@ private:
 
         gate->signal();
         const auto rendered = renderOffline (engine, 6000, 512);
-        expect (findScaledRun (rendered, paused + ramp - 1, 3000, 0.5f) >= 0, "it resumes at the paused frame");
+        const auto held = 256 - paused % 256; // frames of the stem mix already taken for the output: not heard
+        expect (findScaledRun (rendered, paused + held + ramp - 1, 3000, 0.5f) >= 0, "it resumes at the paused frame");
         expectEquals (engine.getUnderrunCount(), 0);
 
         beginTest ("OriginalAB: an attached original follows seeks like one that was loaded with the song");
@@ -1286,6 +1288,62 @@ private:
         gate->signal();
     }
 
+    void testStartOnAnOriginalThatIsBack()
+    {
+        beginTest ("OriginalAB: after the stems stood in, Play starts on an original that came back while nothing "
+                   "sounded, with nothing of the stems");
+
+        for (const double deviceRate : { 44100.0, 48000.0 })
+            for (const int block : { 64, 512 })
+                for (const bool stops : { false, true })
+                {
+                    const auto down = std::make_shared<std::atomic<Share>> (Share::up);
+                    PlaybackEngine engine;
+                    engine.prepare (deviceRate, 512);
+                    PlaybackSources sources;
+                    sources.sampleRate = rate;
+                    sources.lengthFrames = length;
+
+                    for (auto& stem : sources.stems)
+                        stem =
+                            std::make_unique<SyntheticSource> (rate, length, [] (std::int64_t, int) { return 0.1f; });
+
+                    auto original = std::make_unique<SharedSource> (length, down);
+                    original->level = -0.2f;
+                    sources.original = std::move (original);
+                    engine.load (std::move (sources));
+                    engine.play();
+                    renderOffline (engine, 4096);
+                    *down = Share::hanging;
+                    Rendered before;
+                    append (before, engine, 250); // more than the 2 s of read-ahead
+                    engine.setOriginalSelected (true);
+                    append (before, engine, 20);
+                    expect (engine.isStemMixStandingIn());
+
+                    if (stops)
+                        engine.stop();
+                    else
+                        engine.pause();
+
+                    append (before, engine, 5);
+                    *down = Share::up;
+                    expect (engine.waitForReadAhead (8192, 20000));
+                    engine.play();
+                    const auto after = renderOffline (engine, 4096, block);
+                    const auto what = juce::String (deviceRate) + " Hz, blocks of " + juce::String (block)
+                                    + (stops ? ", Stop" : ", Pause");
+                    const auto [lowest, highest] = std::minmax_element (after.left.begin(), after.left.end());
+                    expect (*highest < 0.001f, what + ": stems at " + juce::String (*highest, 4));
+                    expect (*lowest < -0.19f && *lowest > -0.21f, what + ": the original at " + juce::String (*lowest));
+                    const auto step = largestStep (after.left);
+                    expect (step < 2.0 * 0.2 / ramp, what + ": a step of " + juce::String (step, 4));
+                    const auto silent = std::find_if (
+                        after.left.begin(), after.left.end(), [] (float v) { return std::abs (v) > 0.0001f; });
+                    expect (silent - after.left.begin() < 512, what + ": it starts at once");
+                }
+    }
+
     void testJoiningNearTheLoopSeam()
     {
         beginTest ("OriginalAB: an original that has only the last frames before the loop seam does not join, and a "
@@ -1443,7 +1501,8 @@ private:
 
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < numFrames; ++i)
-                    destination[c][i] = scale * expectedUnitySum (startFrame + i, c);
+                    destination[c][i] =
+                        level != 0.0f && scale > 0.0f ? level : scale * expectedUnitySum (startFrame + i, c);
 
             return scale > 0.0f;
         }
@@ -1451,6 +1510,7 @@ private:
         const std::int64_t length;
         const std::shared_ptr<std::atomic<Share>> share;
         std::int64_t badSpot = -1; // a read of this frame always fails
+        float level = 0.0f;        // other than 0: every sample is this
     };
 
     /** A song whose original (half as loud) is on a share. Blocks of 512, 0.4 s of read-ahead. */
