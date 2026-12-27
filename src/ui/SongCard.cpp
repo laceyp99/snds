@@ -1,6 +1,7 @@
 #include "ui/SongCard.h"
 
 #include "app/DiskLimit.h"
+#include "app/RevealFile.h"
 #include "ui/SongPanel.h"
 #include "ui/TempoFxSection.h"
 #include "ui/Theme.h"
@@ -74,7 +75,7 @@ SongCard::SongCard (const OpenSong& song,
     {
         action.setButtonText ("Show in folder");
         checkOriginal();
-        action.onClick = [this] { original.revealToUser(); };
+        action.onClick = [this] { revealWithoutWaiting (original); };
     }
     else
     {

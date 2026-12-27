@@ -45,6 +45,8 @@ snds_target_sources(snds_core
     src/app/ProgressText.h
     src/app/RecentSongs.cpp
     src/app/RecentSongs.h
+    src/app/RevealFile.cpp
+    src/app/RevealFile.h
     src/app/WindowAttention.cpp
     src/app/WindowAttention.h
     src/app/DataPaths.h
@@ -165,6 +167,8 @@ snds_target_sources(snds_core
     src/ui/MixControls.h
     src/ui/MixPanel.cpp
     src/ui/MixPanel.h
+    src/ui/OriginalPicker.cpp
+    src/ui/OriginalPicker.h
     src/ui/ReadinessPanel.cpp
     src/ui/ReadinessPanel.h
     src/ui/SongCard.cpp
@@ -257,6 +261,7 @@ snds_target_sources(snds_tests
     tests/cpp/LoggingTests.cpp
     tests/cpp/MixResetTests.cpp
     tests/cpp/MixUiTests.cpp
+    tests/cpp/OriginalPickerTests.cpp
     tests/cpp/OriginalTests.cpp
     tests/cpp/Phase3ValidationTests.cpp
     tests/cpp/Phase4ValidationTests.cpp

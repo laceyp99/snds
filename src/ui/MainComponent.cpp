@@ -3,6 +3,7 @@
 #include "app/AppInfo.h"
 #include "app/DiagnosticsExport.h"
 #include "app/Logging.h"
+#include "app/RevealFile.h"
 #include "app/WindowAttention.h"
 #include "ui/SongCard.h"
 #include "ui/Theme.h"
@@ -67,6 +68,7 @@ MainComponent::MainComponent (WorkerLocation location,
     };
     noticeBanner.onPreferredHeightChanged = [this] { resized(); };
     addChildComponent (noticeBanner);
+    originalPicker.onSlowFolder = [this] (bool slow) { showSlowFolder (slow); };
     transport.onRecovery = [this] (RecoveryKind kind) { handleRecovery (kind); };
     songPanel.onRendererFallback = [this] (const RendererFallbackInfo& info) { reportRendererFallback (info); };
     readinessPanel.onPreferredHeightChanged = [this] { resized(); };
@@ -364,14 +366,35 @@ void MainComponent::chooseOriginalFile()
 
     const auto& open = session->openSong();
 
-    chooser = std::make_unique<juce::FileChooser> (
-        "Locate " + open->song().source.fileName, open->originalFile.getParentDirectory(), "*.wav;*.mp3");
-    chooser->launchAsync (juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-                          [safe = juce::Component::SafePointer<MainComponent> (this)] (const juce::FileChooser& fc)
-                          {
-                              if (safe != nullptr && safe->session != nullptr && fc.getResult() != juce::File())
-                                  safe->session->locateOriginal (fc.getResult());
-                          });
+    originalPicker.pick ("Locate " + open->song().source.fileName,
+                         open->originalFile.getParentDirectory(),
+                         [this, key = open->entry.key] (const juce::File& file)
+                         {
+                             if (hasOpenSong() && session->openSong()->entry.key == key)
+                                 session->locateOriginal (file);
+                         });
+}
+
+void MainComponent::showSlowFolder (bool slow)
+{
+    constexpr auto code = "folder_slow";
+
+    if (slow && ! noticeBanner.getReport()) // never over a notice that was not read yet
+    {
+        ErrorReport report;
+        report.area = FailureArea::importFile;
+        report.severity = Severity::info;
+        report.code = code;
+        report.message = "Looking for the song's folder...";
+        report.guidance = "Its drive or server is slow to answer. The file window opens in a moment.";
+        noticeBanner.setReport (report);
+    }
+    else if (! slow && noticeBanner.getReport() && noticeBanner.getReport()->code == code)
+    {
+        noticeBanner.setReport (std::nullopt);
+    }
+
+    resized();
 }
 
 void MainComponent::recordRecent (const OpenSong& song)
@@ -409,27 +432,23 @@ void MainComponent::openLibraryItem (const LibraryItem& item)
 
 void MainComponent::locateLibraryItem (const LibraryItem& item)
 {
-    chooser = std::make_unique<juce::FileChooser> (
-        "Locate " + item.title, juce::File (item.sourcePath).getParentDirectory(), "*.wav;*.mp3");
-    chooser->launchAsync (
-        juce::FileBrowserComponent::openMode | juce::FileBrowserComponent::canSelectFiles,
-        [safe = juce::Component::SafePointer<MainComponent> (this), item] (const juce::FileChooser& fc)
-        {
-            if (safe == nullptr || safe->session == nullptr || fc.getResult() == juce::File())
-                return;
+    originalPicker.pick ("Locate " + item.title,
+                         juce::File (item.sourcePath).getParentDirectory(),
+                         [this, item] (const juce::File& file)
+                         {
+                             if (session == nullptr)
+                                 return;
 
-            auto& session = *safe->session;
+                             if (! item.opensFromCache())
+                                 return session->importSong (file);
 
-            if (! item.opensFromCache())
-                return session.importSong (fc.getResult());
+                             // Prepared already: open it, then let the session check that this file is its original.
+                             if (! session->openSong() || session->openSong()->entry.key != item.key)
+                                 session->openCached (item.key);
 
-            // Prepared already: open it, then let the session check that this file is its original.
-            if (! session.openSong() || session.openSong()->entry.key != item.key)
-                session.openCached (item.key);
-
-            if (session.openSong() && session.openSong()->entry.key == item.key)
-                session.locateOriginal (fc.getResult());
-        });
+                             if (session->openSong() && session->openSong()->entry.key == item.key)
+                                 session->locateOriginal (file);
+                         });
 }
 
 void MainComponent::removeLibraryItem (const LibraryItem& item)
@@ -543,7 +562,7 @@ void MainComponent::showDiagnosticsResult (const juce::File& file, const juce::R
     logInfo (report.message + (result.wasOk() ? "" : " " + result.getErrorMessage()));
 
     if (result.wasOk() && reveal)
-        file.revealToUser();
+        revealWithoutWaiting (file); // it was saved where the user chose, maybe on a share
 }
 
 void MainComponent::showCacheWindow()
