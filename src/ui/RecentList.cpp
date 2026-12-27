@@ -1,6 +1,7 @@
 #include "ui/RecentList.h"
 
 #include "app/CacheOverview.h"
+#include "app/DiskLimit.h"
 #include "ui/SongPanel.h"
 
 #include <algorithm>
@@ -22,14 +23,6 @@ juce::String describeCached (const CacheEntry& entry)
 
 /** How long the rows wait for the originals: about a frame, so a normal disk fills them in at once. */
 constexpr int checkGraceMs = 20;
-
-/** What fails together: the server of a network path, or the drive ("c:"). */
-juce::String diskOf (const juce::File& file)
-{
-    const auto path = file.getFullPathName().toLowerCase();
-    return path.startsWith ("\\\\") ? path.substring (2).upToFirstOccurrenceOf ("\\", false, false)
-                                    : path.substring (0, 2);
-}
 } // namespace
 
 std::vector<LibraryItem> buildRecentItems (const std::vector<RecentSong>& recents,

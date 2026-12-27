@@ -38,6 +38,7 @@ snds_target_sources(snds_core
     src/app/CacheOverview.cpp
     src/app/CacheOverview.h
     src/app/DataPaths.cpp
+    src/app/DiskLimit.h
     src/app/ErrorReport.cpp
     src/app/ErrorReport.h
     src/app/ProgressText.cpp
