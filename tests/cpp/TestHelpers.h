@@ -6,6 +6,7 @@
 #include <functional>
 #include <memory>
 #include <mutex>
+#include <optional>
 
 namespace snds::test
 {
@@ -53,6 +54,28 @@ private:
     }
 
     std::unique_ptr<ScopedTempDirectory> made;
+};
+
+/** An original lookup (SessionEnvironment::originalSize) that hangs, as on a network share that does not
+    answer, until release(). Then it asks the disk. */
+class HeldLookup
+{
+public:
+    ~HeldLookup() { release(); }
+
+    std::function<std::optional<juce::int64> (const juce::File&)> function() const
+    {
+        return [event = released] (const juce::File& file) -> std::optional<juce::int64>
+        {
+            event->wait();
+            return file.existsAsFile() ? std::optional<juce::int64> (file.getSize()) : std::nullopt;
+        };
+    }
+
+    void release() { released->signal(); }
+
+private:
+    std::shared_ptr<juce::WaitableEvent> released { std::make_shared<juce::WaitableEvent> (true) };
 };
 
 /** Stands in for the message thread: background threads post closures with dispatcher(), and the

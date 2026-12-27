@@ -149,7 +149,7 @@ private:
     std::unique_ptr<SongSession> session;
     std::unique_ptr<PlaybackController> playback;
     std::unique_ptr<AsyncTask<QuarantineReport>> quarantineTask;
-    std::unique_ptr<AsyncTask<std::vector<LibraryItem>>> libraryTask;
+    std::unique_ptr<AbandonableTask<std::vector<LibraryItem>>> libraryTask; // can wait on a dead network share
     bool libraryReloadPending = false;
     std::unique_ptr<AsyncTask<CacheOverview>> cacheTask;
     std::unique_ptr<AsyncTask<juce::Result>> removalTask;

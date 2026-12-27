@@ -38,12 +38,17 @@ struct OpenSong
     bool originalAvailable = false;
     juce::String originalNote; // for the UI when the original is not available
 
+    /** True while the original is still being looked for (its drive is slow or unreachable). It is
+        not available yet, and not known to be missing either; onOriginalResolved follows. */
+    bool originalPending = false;
+
     /** True only in the onSongOpened call made when the user located the original of the song that
         is already open. It is the same song continuing (keep the playhead and the mix), unlike a
         song opened, or opened again, from the library. */
     bool originalJustLocated = false;
 
     const SongMetadata& song() const { return *entry.song; }
+    bool originalMissing() const noexcept { return ! originalAvailable && ! originalPending; }
 
     /** True when tempo detection found nothing: the UI flags the 120 BPM default. */
     bool bpmIsDefault() const { return ! song().hasKnownBpm(); }
@@ -98,6 +103,10 @@ struct SessionEnvironment
         playback can close the files it has open (Windows will not delete an open file). */
     std::function<void (const juce::String& key)> beforeCacheRemoval;
 
+    /** The size of a possible original, or nullopt if there is no such file. Called on a background
+        thread that may outlive the session, so it must own what it uses. Empty: ask the disk. */
+    std::function<std::optional<juce::int64> (const juce::File&)> originalSize;
+
     Dispatcher dispatcher; // empty: the message thread
     int cancelGraceMs = 5000;
     int prepareTimeoutMs = 60 * 60 * 1000;
@@ -114,6 +123,10 @@ struct SessionEnvironment
     before preparing; a cache_conflict from the worker removes it and offers to try again.
     Opening a package never needs the original: when it is missing the song opens with
     originalAvailable false, and locateOriginal accepts only a file with the same fingerprint.
+    The original is looked for on a background thread. A disk that answers within a frame or so is
+    already settled in onSongOpened; otherwise the song opens with originalPending set, and
+    onOriginalResolved reports the answer unless the song was closed or replaced, or its original
+    located by hand, in the meantime.
 
     All callbacks arrive on the dispatcher's thread. Only one operation runs at a time; calls
     made while busy are ignored.
@@ -128,6 +141,10 @@ public:
 
     /** Fires when a song is opened and again when its original becomes available. */
     std::function<void (const OpenSong&)> onSongOpened;
+
+    /** Fires when the original of a song opened with originalPending turned out to be available or
+        missing. The song is otherwise unchanged. */
+    std::function<void (const OpenSong&)> onOriginalResolved;
 
     /** Fires after closeSong: no song is open any more. */
     std::function<void()> onSongClosed;
@@ -170,6 +187,7 @@ public:
 private:
     struct Validated;
     struct Context;
+    struct OriginalLookup;
 
     void publish (SessionStatus status);
     void fail (const juce::String& headline,
@@ -189,6 +207,8 @@ private:
     void openEntry (CacheEntry entry,
                     const std::optional<juce::File>& known,
                     std::optional<std::pair<double, juce::String>> preparedNow = std::nullopt);
+    void applyLookup (const OriginalLookup& lookup);
+    void originalResolved (const OriginalLookup& lookup);
     void locateFinished (const FingerprintResult& result, const juce::File& candidate);
     void releaseJob (bool deleteFolder);
     juce::Result removeNonPlayableEntry (const juce::String& key);
@@ -201,6 +221,7 @@ private:
     std::unique_ptr<AsyncTask<Validated>> validation;
     std::unique_ptr<FingerprintJob> fingerprint;
     std::unique_ptr<FingerprintJob> locating;
+    std::unique_ptr<AbandonableTask<OriginalLookup>> originalLookup; // for the open song
     std::unique_ptr<WorkerProcess> process;
     std::optional<CacheStore::ActiveJob> activeJob;
     juce::String activeJobId;

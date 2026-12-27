@@ -65,6 +65,7 @@ public:
     /** A recovery action of a failure report was pressed (retry, choose another file, ...). */
     std::function<void (RecoveryKind)> onRecovery;
     std::function<void (ArtworkChoice)> onArtworkChosen;
+    ArtworkConfirmationPanel& getArtworkPanel() noexcept { return artworkPanel; }
 
     /** The buttons and double-click of the recent list; MainComponent decides what each means. */
     std::function<void (const LibraryItem&)> onOpenItem, onLocateItem, onRemoveItem;

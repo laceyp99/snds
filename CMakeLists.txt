@@ -234,6 +234,7 @@ snds_target_sources(snds_tests
     tests/cpp/AppTests.cpp
     tests/cpp/AudioCallbackAuditTests.cpp
     tests/cpp/ArtworkLoaderTests.cpp
+    tests/cpp/ArtworkQuestionTests.cpp
     tests/cpp/ArtworkTests.cpp
     tests/cpp/CacheStoreTests.cpp
     tests/cpp/DataPathsTests.cpp

@@ -284,7 +284,7 @@ private:
                     "no artwork, no worker");
             expect (! rig.session->status().justPrepared);
             expectEquals (static_cast<int> (rig.cache.listEntries().size()), static_cast<int> (before));
-            expect (rig.session->openSong()->originalAvailable);
+            expect (rig.queue.pumpUntil ([&] { return rig.session->openSong()->originalAvailable; }, 60000));
 
             const auto rows = buildRecentItems (
                 { { key, "reopen.wav", original.getFullPathName() } }, { original }, rig.cache.listPlayableEntries());
@@ -297,7 +297,8 @@ private:
         {
             Rig rig (*this, true);
             rig.session->openCached (key);
-            expect (rig.session->openSong().has_value() && ! rig.session->openSong()->originalAvailable);
+            expect (rig.queue.pumpUntil (
+                [&] { return rig.session->openSong() && rig.session->openSong()->originalMissing(); }, 60000));
 
             const auto rows = buildRecentItems (
                 { { key, "reopen.wav", original.getFullPathName() } }, { original }, rig.cache.listPlayableEntries());

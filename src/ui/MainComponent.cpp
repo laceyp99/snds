@@ -185,6 +185,20 @@ MainComponent::MainComponent (WorkerLocation location,
             refreshSongCard();         // a Locate that just passed: an open card shows the original
         };
 
+        session->onOriginalResolved = [this] (const OpenSong& song)
+        {
+            if (song.originalAvailable)
+                recordRecent (song);
+
+            songPanel.updateOriginal (song);
+
+            if (playback != nullptr)
+                playback->originalResolved (song);
+
+            refreshLibrary();
+            refreshSongCard();
+        };
+
         session->onSongClosed = [this]
         {
             songPanel.setSong (std::nullopt);
@@ -312,10 +326,12 @@ void MainComponent::refreshLibrary()
         originalPaths.push_back (known ? *known : juce::File (song.sourcePath));
     }
 
-    libraryTask = std::make_unique<AsyncTask<std::vector<LibraryItem>>> (
+    // The task may outlive this window (an original can be on a share that no longer answers), so it
+    // reads the cache through its own store.
+    libraryTask = std::make_unique<AbandonableTask<std::vector<LibraryItem>>> (
         messageThreadDispatcher(),
-        [store = cache.get(), recents = std::move (recents), originalPaths = std::move (originalPaths)]
-        { return buildRecentItems (recents, originalPaths, store->listPlayableEntries()); },
+        [dataPaths = *paths, recents = std::move (recents), originalPaths = std::move (originalPaths)]
+        { return buildRecentItems (recents, originalPaths, CacheStore (dataPaths).listPlayableEntries()); },
         [this] (std::vector<LibraryItem> items)
         {
             libraryTask.reset();

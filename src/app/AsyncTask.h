@@ -3,8 +3,12 @@
 #include <juce_events/juce_events.h>
 
 #include <atomic>
+#include <chrono>
+#include <condition_variable>
 #include <functional>
 #include <memory>
+#include <mutex>
+#include <optional>
 #include <thread>
 
 namespace snds
@@ -53,5 +57,80 @@ public:
 private:
     std::shared_ptr<std::atomic<bool>> alive;
     std::thread thread;
+};
+
+/** An AsyncTask for work that can hang, such as asking an unreachable network share about a file
+    (Windows takes about 21 seconds to give up). Destroying the object returns at once: the thread is
+    left to finish alone and its result is dropped, so `work` must own everything it uses. `done` is
+    never called after destruction and may capture the owner. The dispatcher must queue its closure,
+    not run it on the spot.
+*/
+template <typename Result>
+class AbandonableTask
+{
+public:
+    AbandonableTask (Dispatcher dispatcher, std::function<Result()> work, std::function<void (Result)> done)
+        : state (std::make_shared<State>())
+    {
+        std::thread (
+            [state = state, dispatcher = std::move (dispatcher), work = std::move (work), done = std::move (done)]
+            {
+                auto result = work();
+
+                // Posting under the lock: once the destructor has returned, the dispatcher is not used.
+                const std::lock_guard<std::mutex> lock (state->mutex);
+
+                if (state->abandoned)
+                    return;
+
+                state->result = std::move (result);
+                state->finished.notify_all();
+                dispatcher (
+                    [state, done]
+                    {
+                        if (auto delivered = state->take())
+                            done (std::move (*delivered));
+                    });
+            })
+            .detach();
+    }
+
+    ~AbandonableTask()
+    {
+        const std::lock_guard<std::mutex> lock (state->mutex);
+        state->abandoned = true;
+    }
+
+    /** Waits at most `milliseconds` for the result. If it is returned here, `done` is not called. */
+    std::optional<Result> waitBriefly (int milliseconds)
+    {
+        {
+            std::unique_lock<std::mutex> lock (state->mutex);
+            state->finished.wait_for (
+                lock, std::chrono::milliseconds (milliseconds), [this] { return state->result.has_value(); });
+        }
+
+        return state->take();
+    }
+
+    AbandonableTask (const AbandonableTask&) = delete;
+    AbandonableTask& operator= (const AbandonableTask&) = delete;
+
+private:
+    struct State
+    {
+        std::optional<Result> take()
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            return abandoned ? std::nullopt : std::exchange (result, std::nullopt);
+        }
+
+        std::mutex mutex;
+        std::condition_variable finished;
+        std::optional<Result> result;
+        bool abandoned = false;
+    };
+
+    std::shared_ptr<State> state;
 };
 } // namespace snds
