@@ -33,6 +33,14 @@ std::optional<ImageData> extractEmbeddedArtwork (const juce::File& file);
     a gradient, soft circles, and a row of bars. */
 juce::Image makeFallbackArtwork (const juce::String& seed, int size = 512);
 
+/** Makes a picture no larger than a 4K screen can show: one that is larger than 3840 x 2160 fits, with
+    room for the zoom of the visuals, is scaled down to that. Any other picture is returned untouched. */
+juce::Image fitForDisplay (juce::Image image);
+
+/** The picture in a file, fitted for display; invalid if it cannot be read. Slow for a large picture
+    (hundreds of milliseconds at 6000 x 6000). Callable from any thread. */
+juce::Image loadArtworkForDisplay (const juce::File& file);
+
 juce::MemoryBlock encodePng (const juce::Image& image);
 
 /** What the user decided about a song's artwork. */

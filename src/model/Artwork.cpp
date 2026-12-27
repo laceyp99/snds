@@ -370,6 +370,46 @@ std::optional<ImageData> extractEmbeddedArtwork (const juce::File& file)
 }
 
 //==============================================================================
+juce::Image fitForDisplay (juce::Image image)
+{
+    // The visuals zoom in by up to 8 %; the rest is margin.
+    constexpr double zoomRoom = 1.1;
+    constexpr double maxWidth = 3840 * zoomRoom;
+    constexpr double maxHeight = 2160 * zoomRoom;
+
+    if (! image.isValid())
+        return image;
+
+    const auto scale = std::min (maxWidth / image.getWidth(), maxHeight / image.getHeight());
+
+    if (scale >= 1.0)
+        return image;
+
+    const auto width = std::max (1, juce::roundToInt (image.getWidth() * scale));
+    const auto height = std::max (1, juce::roundToInt (image.getHeight() * scale));
+
+    // In software: this runs on a background thread, away from the graphics device.
+    image = juce::SoftwareImageType().convert (image);
+
+    // The resampler blends four neighbouring pixels, so it skips some beyond a factor of two: halve first.
+    while (image.getWidth() >= 2 * width && image.getHeight() >= 2 * height)
+        image = image.rescaled (image.getWidth() / 2, image.getHeight() / 2);
+
+    // The native type, as the image loaders give: painting any other kind converts it every time.
+    return juce::NativeImageType().convert (image.rescaled (width, height));
+}
+
+juce::Image loadArtworkForDisplay (const juce::File& file)
+{
+    // Read first, decode after: an open file could not be deleted, and decoding can take half a second.
+    juce::MemoryBlock bytes;
+
+    if (! file.loadFileAsData (bytes))
+        return {};
+
+    return fitForDisplay (juce::ImageFileFormat::loadFrom (bytes.getData(), bytes.getSize()));
+}
+
 juce::Image makeFallbackArtwork (const juce::String& seed, int size)
 {
     const auto hash = static_cast<juce::uint64> (seed.hashCode64());

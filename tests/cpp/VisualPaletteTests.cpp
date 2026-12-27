@@ -7,6 +7,11 @@
 #include "ui/SongPanel.h"
 #include "ui/Theme.h"
 
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+
 #include <cmath>
 
 namespace snds
@@ -288,6 +293,25 @@ private:
         return song;
     }
 
+    // Opens a song and waits for its picture, which is decoded on another thread.
+    void open (SongPanel& panel, const OpenSong& song)
+    {
+        panel.setSong (song);
+        const auto deadline = juce::Time::getMillisecondCounterHiRes() + 30000.0;
+
+        while (panel.isArtworkLoading() && juce::Time::getMillisecondCounterHiRes() < deadline)
+        {
+            MSG message;
+
+            while (PeekMessageW (&message, nullptr, 0, 0, PM_REMOVE))
+                DispatchMessageW (&message);
+
+            juce::Thread::sleep (1);
+        }
+
+        expect (! panel.isArtworkLoading());
+    }
+
     void testSongPanel()
     {
         beginTest ("The player's accents follow the song's artwork, and fall back to the default styling");
@@ -303,7 +327,7 @@ private:
 
         // Red artwork: the accents turn red, and every pairing is readable.
         const auto red = solid (juce::Colour (0xffd83030));
-        panel.setSong (songWithArtwork (temp.get(), &red));
+        open (panel, songWithArtwork (temp.get(), &red));
         auto theme = panel.getTheme();
         expect (theme.fromArtwork);
         expect (hueDistance (theme.accent.getHue(), juce::Colour (0xffd83030).getHue()) < 0.04f);
@@ -313,25 +337,25 @@ private:
 
         // Different artwork, different accent.
         const auto green = solid (juce::Colour (0xff30c050));
-        panel.setSong (songWithArtwork (temp.get(), &green));
+        open (panel, songWithArtwork (temp.get(), &green));
         expect (panel.getTheme().fromArtwork
                 && hueDistance (panel.getTheme().accent.getHue(), juce::Colour (0xff30c050).getHue()) < 0.04f);
 
         // Grey artwork is unsuitable: the default styling comes back (the colours are removed, not set to something).
         const auto grey = solid (juce::Colour (0xff909090));
-        panel.setSong (songWithArtwork (temp.get(), &grey));
+        open (panel, songWithArtwork (temp.get(), &grey));
         expect (! panel.getTheme().fromArtwork && panel.getTheme().reason.isNotEmpty());
         expect (! panel.intensityControl().isColourSpecified (juce::Slider::thumbColourId));
 
         // No artwork file at all: the song gets the generated artwork, which is coloured, so it themes the panel.
-        panel.setSong (songWithArtwork (temp.get().getChildFile ("nothing-here"), nullptr));
+        open (panel, songWithArtwork (temp.get().getChildFile ("nothing-here"), nullptr));
         expect (panel.getTheme().fromArtwork && validateThemePalette (panel.getTheme(), panelColour, text).empty());
 
         // An artwork file that is not an image falls back to the generated artwork too.
         auto broken = songWithArtwork (temp.get(), nullptr);
         temp.child ("broken.png").replaceWithText ("this is not a png");
         broken.entry.song->artwork.file = "broken.png";
-        panel.setSong (broken);
+        open (panel, broken);
         expect (panel.getTheme().fromArtwork);
 
         // The song closes: the default styling, and the controls go back to the look and feel's colours.
@@ -343,7 +367,7 @@ private:
         for (const auto hue : { 0.0f, 0.15f, 0.3f, 0.5f, 0.65f, 0.8f })
         {
             const auto art = solid (juce::Colour::fromHSV (hue, 0.9f, 0.9f, 1.0f));
-            panel.setSong (songWithArtwork (temp.get(), &art));
+            open (panel, songWithArtwork (temp.get(), &art));
             expect (contrastRatio (text, panel.getTheme().panelBackground) >= 7.0, "hue " + juce::String (hue));
         }
     }

@@ -1,5 +1,6 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "TestHelpers.h"
 #include "app/MixService.h"
 #include "rendering/VisualStatus.h"
 #include "ui/FullscreenVisuals.h"
@@ -14,6 +15,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -70,6 +72,8 @@ struct Seen
     EffectParams effects;
     int attaches = 0, detaches = 0, effectCalls = 0;
     bool artwork = false;
+    juce::Image image;
+    int artworkCalls = 0;
 };
 
 class RecordingRenderer final : public VisualRenderer
@@ -88,7 +92,12 @@ public:
         return {};
     }
     void detach() override { ++seen->detaches; }
-    void setArtwork (const ArtworkInput& a) override { seen->artwork = a.isValid(); }
+    void setArtwork (const ArtworkInput& a) override
+    {
+        seen->artwork = a.isValid();
+        seen->image = a.image;
+        ++seen->artworkCalls;
+    }
     void setEffects (const EffectParams& e) override
     {
         seen->effects = e;
@@ -194,6 +203,7 @@ public:
         const Pump pump;
         testStatusText();
         testStartOnce();
+        testArtworkLoading();
         testDrivenByTheMix();
         testOriginalAndControls();
         testOcclusion();
@@ -346,6 +356,95 @@ private:
         expect (panel.getVisualHost().isVisible()
                 && panel.getVisualHost().isStarted()); // not torn down (re-attaching is slow)
         expectEquals (seen->detaches, 0);
+    }
+
+    void testArtworkLoading()
+    {
+        beginTest ("A slow picture never holds up its song, and the last song's picture is never shown for it");
+
+        const test::ScopedTempDirectory temp;
+        const auto songWithPicture = [&temp] (const juce::String& fileName)
+        {
+            auto song = makeSong();
+            song.entry.directory = temp.get();
+            song.entry.song->artwork.file = fileName;
+
+            if (! temp.child (fileName).existsAsFile())
+                temp.child (fileName).replaceWithText (fileName);
+
+            return song;
+        };
+        const auto cover = [] (juce::Colour colour)
+        {
+            juce::Image image (juce::Image::RGB, 8, 8, false);
+            image.clear (image.getBounds(), colour);
+            return image;
+        };
+
+        auto seen = std::make_shared<Seen>();
+        auto slowMayFinish = std::make_shared<juce::WaitableEvent> (true);
+        std::atomic<int> decodes { 0 };
+        SongPanel panel ({}, recordingFactory (seen));
+        panel.setSize (900, 340);
+        panel.canStartVisuals = [] { return true; };
+        panel.decodeArtwork = [&, slowMayFinish] (const juce::File& file)
+        {
+            ++decodes;
+
+            if (file.getFileName().startsWith ("slow"))
+                slowMayFinish->wait();
+
+            return file.getFileName().contains ("broken")
+                     ? juce::Image()
+                     : cover (file.getFileName().contains ("red") ? juce::Colours::red : juce::Colours::blue);
+        };
+        const auto shown = [&seen] { return seen->image.isValid() ? seen->image.getPixelAt (0, 0) : juce::Colour(); };
+        const auto loaded = [&panel] { return ! panel.isArtworkLoading(); };
+
+        panel.setSong (songWithPicture ("red.png"));
+        panel.tickVisuals();
+        expect (Pump::until (loaded, 30000));
+        expect (shown() == juce::Colours::red);
+
+        // The next song's picture takes long: a plain cap and the default colours meanwhile.
+        panel.setSong (songWithPicture ("slow blue.png"));
+        expect (panel.isArtworkLoading());
+        expect (shown() == theme::coneCentre, "a plain cap, not the last song's picture");
+        expect (! panel.getTheme().fromArtwork);
+
+        // Its tempo is changed while it loads: nothing starts again.
+        const auto decodesBefore = decodes.load();
+        panel.setSong (songWithPicture ("slow blue.png"));
+        slowMayFinish->signal();
+        expect (Pump::until (loaded, 30000));
+        expect (shown() == juce::Colours::blue && panel.getTheme().fromArtwork);
+
+        // The same song set again keeps its picture; a replaced file is another picture.
+        const auto callsBefore = seen->artworkCalls;
+        auto open = songWithPicture ("slow blue.png");
+        temp.child ("slow blue.png").replaceWithText ("replaced by something longer");
+        panel.setSong (open);
+        expect (Pump::until (loaded, 30000));
+        expect (seen->artworkCalls > callsBefore && decodes > decodesBefore);
+        const auto callsAfter = seen->artworkCalls;
+        panel.setSong (open);
+        expect (loaded() && seen->artworkCalls == callsAfter);
+
+        // A picture that arrives after its song was closed or replaced is dropped.
+        slowMayFinish->reset();
+        panel.setSong (songWithPicture ("slow red.png"));
+        panel.setSong (std::nullopt);
+        expect (! seen->artwork);
+        panel.setSong (songWithPicture ("blue.png"));
+        expect (shown() == theme::coneCentre);
+        slowMayFinish->signal();
+        expect (Pump::until (loaded, 30000));
+        expect (shown() == juce::Colours::blue);
+
+        // A file that is not a picture: the generated cover.
+        panel.setSong (songWithPicture ("broken.png"));
+        expect (Pump::until (loaded, 30000));
+        expectEquals (seen->image.getWidth(), SongPanel::artworkSize * 2);
     }
 
     void testDrivenByTheMix()

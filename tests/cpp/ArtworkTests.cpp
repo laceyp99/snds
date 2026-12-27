@@ -477,6 +477,33 @@ private:
             expectEquals (decoded.getWidth(), 512);
         }
 
+        beginTest ("Only a picture larger than a 4K screen is scaled down, evenly up to its edges");
+        {
+            const auto plain = [] (int w, int h)
+            {
+                juce::Image image (juce::Image::RGB, w, h, false);
+                image.clear (image.getBounds(), juce::Colour (0xffc08040));
+                return image;
+            };
+
+            const auto cover = plain (1400, 1400);
+            expect (fitForDisplay (cover).getPixelData() == cover.getPixelData(), "untouched");
+            expect (! fitForDisplay ({}).isValid());
+
+            const auto large = fitForDisplay (plain (6001, 6001));
+            expect (large.getWidth() == large.getHeight() && large.getHeight() >= 2160 && large.getHeight() < 2400);
+
+            for (const auto at : { juce::Point<int> (0, 0),
+                                   { large.getWidth() - 1, 0 },
+                                   { large.getWidth() / 2, large.getHeight() - 1 },
+                                   { large.getWidth() - 1, large.getHeight() - 1 } })
+                expect (large.getPixelAt (at.x, at.y) == juce::Colour (0xffc08040), at.toString());
+
+            const auto wide = fitForDisplay (plain (9000, 1500));
+            expect (wide.getWidth() >= 3840 && wide.getWidth() < 4300);
+            expectWithinAbsoluteError (static_cast<double> (wide.getWidth()) / wide.getHeight(), 6.0, 0.02);
+        }
+
         beginTest ("Choices carry their origin and are written into the job folder");
         {
             const test::ScopedTempDirectory temp;
