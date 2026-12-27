@@ -193,7 +193,8 @@ Mp3Frames fixtureFrames (const char* name)
     return frames;
 }
 
-/** Counts what is read, and fails every read while `broken`. */
+/** Counts opens and reads. Reads that touch [badStart, badEnd) fail, all of them while `broken`; `dead` handles
+    stay dead. */
 class ProbeStream final : public juce::InputStream
 {
 public:
@@ -201,13 +202,16 @@ public:
     {
         juce::int64 bytes = 0;
         int reads = 0;
+        int opens = 0;
         bool broken = false;
+        juce::int64 badStart = 0, badEnd = 0;
     };
 
     ProbeStream (const Bytes& bytes, Log& logToUse)
         : stream (bytes.data(), bytes.size(), false),
           log (logToUse)
     {
+        ++log.opens;
     }
 
     juce::int64 getTotalLength() override { return stream.getTotalLength(); }
@@ -217,24 +221,33 @@ public:
 
     int read (void* destination, int bytes) override
     {
-        if (log.broken)
+        const auto from = stream.getPosition();
+        ++log.reads;
+        dead = dead || log.broken;
+
+        if (dead || (from < log.badEnd && from + bytes > log.badStart))
             return 0;
 
         const auto got = stream.read (destination, bytes);
         log.bytes += got;
-        ++log.reads;
         return got;
     }
 
 private:
     juce::MemoryInputStream stream;
     Log& log;
+    bool dead = false;
 };
 
 std::unique_ptr<juce::AudioFormatReader> openJuceReader (const Bytes& bytes)
 {
     return std::unique_ptr<juce::AudioFormatReader> (
         juce::MP3AudioFormat().createReaderFor (new juce::MemoryInputStream (bytes.data(), bytes.size(), false), true));
+}
+
+IndexedMp3Reader::OpenStream opener (const Bytes& bytes)
+{
+    return [&bytes] { return std::make_unique<juce::MemoryInputStream> (bytes.data(), bytes.size(), false); };
 }
 
 struct Stereo
@@ -252,6 +265,11 @@ Stereo readFrom (juce::AudioFormatReader& reader, juce::int64 start, int count)
     float* channels[2] = { result.left.data(), result.right.data() };
     result.ok = reader.read (channels, std::min (2, static_cast<int> (reader.numChannels)), start, count);
     return result;
+}
+
+Stereo silence (int count)
+{
+    return { std::vector<float> (static_cast<size_t> (count)), std::vector<float> (static_cast<size_t> (count)) };
 }
 
 /** Everything the bytes decode to, read once from front to back: the positions to match. */
@@ -296,6 +314,7 @@ public:
         testWrappers();
         testFallback();
         testReading();
+        testUnreadableSpot();
         testArtwork();
         testAlignment();
     }
@@ -307,15 +326,13 @@ private:
         const auto all = decodeInOrder (bytes);
         const auto end = static_cast<juce::int64> (frames) * samplesPerFrame;
         expect (static_cast<juce::int64> (all.left.size()) >= end, what + ": every frame decodes in full");
-        auto juceReader = openJuceReader (bytes);
+        const auto juceReader = openJuceReader (bytes);
 
         if (static_cast<juce::int64> (all.left.size()) < end || juceReader == nullptr)
             return;
 
-        const auto length = juceReader->lengthInSamples;
-        IndexedMp3Reader reader (std::move (juceReader),
-                                 std::make_unique<juce::MemoryInputStream> (bytes.data(), bytes.size(), false));
-        expectEquals (reader.lengthInSamples, length, what);
+        IndexedMp3Reader reader (*juceReader, opener (bytes));
+        expectEquals (reader.lengthInSamples, juceReader->lengthInSamples, what);
 
         // Both sides of frame boundaries, first and last frames, backwards, then anywhere.
         std::vector<juce::int64> starts { end - 1, 0, 1 };
@@ -363,8 +380,7 @@ private:
         if (juceReader == nullptr)
             return;
 
-        IndexedMp3Reader reader (openJuceReader (bytes),
-                                 std::make_unique<juce::MemoryInputStream> (bytes.data(), bytes.size(), false));
+        IndexedMp3Reader reader (*juceReader, opener (bytes));
 
         if (goodFrames > 0)
             expectExactSeeks (bytes, 1152, goodFrames, what);
@@ -471,7 +487,8 @@ private:
         beginTest ("IndexedMp3: the file is scanned once, as far as a seek needs, in large reads");
         const auto bytes = join (makeMp3 ({ "", 3, 0, 0, 14, 14 }, 2000)); // about 2 MB
         ProbeStream::Log log;
-        IndexedMp3Reader reader (openJuceReader (bytes), std::make_unique<ProbeStream> (bytes, log));
+        const auto open = [&] { return std::make_unique<ProbeStream> (bytes, log); };
+        IndexedMp3Reader reader (*openJuceReader (bytes), open);
         const auto cost = [&] (int frame)
         {
             log = {};
@@ -488,21 +505,70 @@ private:
 
         beginTest ("IndexedMp3: a failed read is reported, and the next one lands in the right place");
         const auto all = decodeInOrder (bytes);
-        IndexedMp3Reader flaky (openJuceReader (bytes), std::make_unique<ProbeStream> (bytes, log));
+        IndexedMp3Reader flaky (*openJuceReader (bytes), open);
 
         // Fail while scanning, then while decoding in order.
         for (const int start : { 1000 * 1152, 1000 * 1152 + 5000 })
         {
             log.broken = true;
-            Stereo failed;
 
-            for (int i = 0; i < 20 && (i == 0 || failed.ok); ++i)
-                failed = readFrom (flaky, start + i * 5000, 5000);
+            int good = 0;
 
-            expect (! failed.ok);
+            // JUCE's reader holds up to 8 kB, which it can still decode.
+            for (int i = 0; i < 20; ++i)
+            {
+                const auto read = readFrom (flaky, start + i * 5000, 5000);
+                good += read.ok ? 1 : 0;
+                expect (read == (read.ok ? part (all, start + i * 5000, 5000) : silence (5000)));
+            }
+
+            expect (good < 4, juce::String (good) + " good reads");
+
             log.broken = false;
             expect (readFrom (flaky, start, 5000) == part (all, start, 5000));
             expect (! flaky.isUsingFallback());
+        }
+    }
+
+    void testUnreadableSpot()
+    {
+        // Variable bitrate: where the frames after the spot belong cannot be worked out from its size.
+        const auto audio = join (makeMp3 ({ "", 3, 0, 1, 1, 14 }, 1000));
+        constexpr int count = 1024;
+
+        for (const bool indexed : { true, false })
+        {
+            beginTest (
+                juce::String ("IndexedMp3: around bytes that stay unreadable, every read is exact or a failure, ")
+                + (indexed ? "and audio after them plays" : "also in JUCE's own reader"));
+            const auto bytes = indexed ? audio : text ("junk before the audio") + audio;
+            const auto all = decodeInOrder (bytes);
+            ProbeStream::Log log;
+            IndexedMp3Reader reader (*openJuceReader (bytes),
+                                     [&] { return std::make_unique<ProbeStream> (bytes, log); });
+            readFrom (reader, 990 * 1152, count); // lists the frames up to here
+            log = {};
+            log.badStart = static_cast<juce::int64> (bytes.size()) / 2;
+            log.badEnd = log.badStart + 4096;
+            int failed = 0, wrong = 0;
+            bool ok = true;
+
+            for (juce::int64 start = 0; start + count <= 999 * 1152; start += count)
+            {
+                const auto read = readFrom (reader, start, count);
+                ok = read.ok;
+                failed += ok ? 0 : 1;
+                wrong += read == (ok ? part (all, start, count) : silence (count)) ? 0 : 1;
+            }
+
+            expectEquals (wrong, 0);
+            expect (indexed ? ok && failed > 0 && failed < 40 : failed > 0, juce::String (failed) + " failed reads");
+            expect (reader.isUsingFallback() != indexed);
+
+            // No failed read may set off a long search.
+            if (indexed)
+                expect (log.reads < 5000 && log.bytes < static_cast<juce::int64> (bytes.size()) * 2,
+                        juce::String (log.reads) + " reads, " + juce::String (log.bytes) + " bytes");
         }
     }
 

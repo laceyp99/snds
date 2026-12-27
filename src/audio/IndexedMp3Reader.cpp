@@ -6,6 +6,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <utility>
 
 namespace snds::audio
 {
@@ -37,16 +38,18 @@ bool isInfoFrame (const Mp3FrameHeader& header, const std::uint8_t* frame, std::
     return tag + 4 <= size && (std::memcmp (frame + tag, "Xing", 4) == 0 || std::memcmp (frame + tag, "Info", 4) == 0);
 }
 
-/** `prefix`, then `source` from `start` to its end. */
+/** `prefix`, then `source` from `start` to its end. Sets `failed` when `source` cannot be read. */
 class SplicedStream final : public juce::InputStream
 {
 public:
     SplicedStream (juce::MemoryBlock prefixToUse,
                    juce::InputStream& sourceToUse,
                    juce::int64 startInSource,
-                   juce::int64 sourceBytes)
+                   juce::int64 sourceBytes,
+                   bool& failedToUse)
         : prefix (std::move (prefixToUse)),
           source (sourceToUse),
+          failed (failedToUse),
           sourceOffset (startInSource - static_cast<juce::int64> (prefix.getSize())),
           length (sourceBytes - sourceOffset)
     {
@@ -93,26 +96,24 @@ public:
 private:
     const juce::MemoryBlock prefix;
     juce::InputStream& source;
+    bool& failed;
     const juce::int64 sourceOffset;
     const juce::int64 length;
     juce::int64 position = 0;
-    bool failed = false;
 };
 } // namespace
 
-IndexedMp3Reader::IndexedMp3Reader (std::unique_ptr<juce::AudioFormatReader> wholeFileReader,
-                                    std::unique_ptr<juce::InputStream> stream)
-    : juce::AudioFormatReader (nullptr, wholeFileReader->getFormatName()),
-      fallback (std::move (wholeFileReader)),
-      source (std::move (stream)),
-      sourceBytes (source->getTotalLength()),
-      samplesPerFrame (fallback->sampleRate >= 32000.0 ? 1152 : 576) // MPEG-1 : MPEG-2 and 2.5
+IndexedMp3Reader::IndexedMp3Reader (const juce::AudioFormatReader& juceReader, OpenStream openStreamToUse)
+    : juce::AudioFormatReader (nullptr, juceReader.getFormatName()),
+      openStream (std::move (openStreamToUse)),
+      sourceBytes (juceReader.input->getTotalLength()),
+      samplesPerFrame (juceReader.sampleRate >= 32000.0 ? 1152 : 576) // MPEG-1 : MPEG-2 and 2.5
 {
-    sampleRate = fallback->sampleRate;
-    bitsPerSample = fallback->bitsPerSample;
-    lengthInSamples = fallback->lengthInSamples;
-    numChannels = fallback->numChannels;
-    usesFloatingPointData = fallback->usesFloatingPointData;
+    sampleRate = juceReader.sampleRate;
+    bitsPerSample = juceReader.bitsPerSample;
+    lengthInSamples = juceReader.lengthInSamples;
+    numChannels = juceReader.numChannels;
+    usesFloatingPointData = juceReader.usesFloatingPointData;
 }
 
 IndexedMp3Reader::~IndexedMp3Reader() = default;
@@ -120,31 +121,60 @@ IndexedMp3Reader::~IndexedMp3Reader() = default;
 bool IndexedMp3Reader::readSamples (
     int* const* destination, int numDestinationChannels, int destinationOffset, juce::int64 startSample, int numSamples)
 {
-    if ((current == nullptr || startSample != nextSample) && ! seek (startSample))
-    {
-        for (int channel = 0; channel < numDestinationChannels; ++channel)
-            if (destination[channel] != nullptr)
-                std::fill_n (destination[channel] + destinationOffset, numSamples, 0);
+    bool ok = openSource() && ((current != nullptr && startSample == nextSample) || seek (startSample));
 
-        current = nullptr;
-        return false;
+    if (ok)
+    {
+        ok = current->readSamples (
+            destination, numDestinationChannels, destinationOffset, startSample - currentOrigin, numSamples);
+        nextSample = startSample + numSamples;
+
+        // JUCE's reader hands out silence for data that it could not read.
+        if (! sourceFailed)
+        {
+            if (ok)
+                return true;
+
+            // The decoder's position is unknown now: the next read finds its place again. Being short of audio
+            // at the end of the file is no failure, as JUCE only estimates the length.
+            return std::exchange (current, nullptr)->input->isExhausted();
+        }
     }
 
-    const bool ok = current->readSamples (
-        destination, numDestinationChannels, destinationOffset, startSample - currentOrigin, numSamples);
-    nextSample = startSample + numSamples;
+    for (int channel = 0; channel < numDestinationChannels; ++channel)
+        if (destination[channel] != nullptr)
+            std::fill_n (destination[channel] + destinationOffset, numSamples, 0);
 
-    // After a failure the decoder's position is unknown: the next read finds its place again.
-    if (! ok)
-        current = nullptr;
+    current = nullptr;
+    return false;
+}
 
-    return ok;
+/** Makes `source` ready to read, opening it anew after a failure. */
+bool IndexedMp3Reader::openSource()
+{
+    if (source != nullptr && ! sourceFailed)
+        return true;
+
+    current = nullptr;
+    decoder.reset();
+    fallback.reset();
+    source = openStream();
+    sourceFailed = source == nullptr || source->getTotalLength() != sourceBytes;
+    return ! sourceFailed;
+}
+
+std::unique_ptr<juce::AudioFormatReader> IndexedMp3Reader::openDecoder (juce::MemoryBlock prefix,
+                                                                        juce::int64 startInSource)
+{
+    auto stream =
+        std::make_unique<SplicedStream> (std::move (prefix), *source, startInSource, sourceBytes, sourceFailed);
+    return std::unique_ptr<juce::AudioFormatReader> (juce::MP3AudioFormat().createReaderFor (stream.release(), true));
 }
 
 bool IndexedMp3Reader::seek (juce::int64 sample)
 {
     current = nullptr;
-    decoder.reset(); // it shares `source` with the scan
+    decoder.reset();
 
     // One frame further than the target may need: silentFrames is only known after the first scan.
     if (! indexThrough (static_cast<std::size_t> (sample / samplesPerFrame + 1)))
@@ -159,6 +189,12 @@ bool IndexedMp3Reader::seek (juce::int64 sample)
 
     if (usingFallback)
     {
+        if (fallback == nullptr)
+            fallback = openDecoder ({}, 0);
+
+        if (fallback == nullptr || sourceFailed)
+            return false;
+
         current = fallback.get();
         currentOrigin = 0;
         return true;
@@ -184,9 +220,16 @@ bool IndexedMp3Reader::seek (juce::int64 sample)
 /** Extends the list until it holds `frame` or cannot grow. False only if the file cannot be read. */
 bool IndexedMp3Reader::indexThrough (std::size_t frame)
 {
-    if (indexEnded || frame < frameStarts.size())
-        return true;
+    while (! indexEnded && frame >= frameStarts.size())
+        if (! indexBlock())
+            return false;
 
+    return true;
+}
+
+/** Adds the next block of the file to the list, or ends it. False only if the file cannot be read. */
+bool IndexedMp3Reader::indexBlock()
+{
     if (scanPosition < 0)
     {
         // Where JUCE starts looking: after an ID3v2 tag, not counting a footer.
@@ -206,24 +249,20 @@ bool IndexedMp3Reader::indexThrough (std::size_t frame)
         scanPosition = isTag ? 10 + ((tag[6] << 21) | (tag[7] << 14) | (tag[8] << 7) | tag[9]) : 0;
     }
 
-    std::vector<std::uint8_t> block (static_cast<std::size_t> (scanBlockBytes));
+    const auto bytes = std::min<juce::int64> (scanBlockBytes, sourceBytes - scanPosition);
 
-    while (! indexEnded && frame >= frameStarts.size())
+    if (bytes < static_cast<juce::int64> (frameLeadBytes))
     {
-        const auto bytes = std::min<juce::int64> (scanBlockBytes, sourceBytes - scanPosition);
-
-        if (bytes < static_cast<juce::int64> (frameLeadBytes))
-        {
-            indexEnded = true;
-            break;
-        }
-
-        if (! readAt (scanPosition, block.data(), static_cast<int> (bytes)))
-            return false;
-
-        addFrames (block.data(), static_cast<std::size_t> (bytes));
+        indexEnded = true;
+        return true;
     }
 
+    std::vector<std::uint8_t> block (static_cast<std::size_t> (bytes));
+
+    if (! readAt (scanPosition, block.data(), static_cast<int> (bytes)))
+        return false;
+
+    addFrames (block.data(), block.size());
     return true;
 }
 
@@ -315,10 +354,9 @@ bool IndexedMp3Reader::openDecoderBefore (std::size_t frame)
             return false;
     }
 
-    auto stream = std::make_unique<SplicedStream> (std::move (carrier), *source, frameStarts[firstFrame], sourceBytes);
-    decoder.reset (juce::MP3AudioFormat().createReaderFor (stream.release(), true));
+    decoder = openDecoder (std::move (carrier), frameStarts[firstFrame]);
     currentOrigin = static_cast<juce::int64> (before) * samplesPerFrame;
-    return true;
+    return ! sourceFailed;
 }
 
 /** Builds a silent frame of the file's format that ends with the main data preceding `frame`. */
@@ -373,6 +411,7 @@ bool IndexedMp3Reader::readCarrierFrame (std::size_t frame, juce::MemoryBlock& c
 
 bool IndexedMp3Reader::readAt (juce::int64 position, void* destination, int bytes)
 {
-    return source->setPosition (position) && source->read (destination, bytes) == bytes;
+    sourceFailed = ! source->setPosition (position) || source->read (destination, bytes) != bytes;
+    return ! sourceFailed;
 }
 } // namespace snds::audio

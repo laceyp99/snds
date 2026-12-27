@@ -207,10 +207,9 @@ OriginalPlan planOriginal (const juce::File& originalFile,
         plan.leadingSkip = predictedLeadingSkip (plan.mp3);
 
         // Other decoders of .mp3 files (Windows Media) count samples differently.
-        const bool isJuceMp3 = reader->getFormatName() == juce::MP3AudioFormat().getFormatName();
-
-        if (auto stream = originalFile.createInputStream(); isJuceMp3 && stream != nullptr)
-            reader = std::make_unique<IndexedMp3Reader> (std::move (reader), std::move (stream));
+        if (reader->getFormatName() == juce::MP3AudioFormat().getFormatName())
+            reader = std::make_unique<IndexedMp3Reader> (*reader,
+                                                         [originalFile] { return originalFile.createInputStream(); });
     }
     else if (decodedFrames != songFrames)
     {
