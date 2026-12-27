@@ -19,7 +19,7 @@ namespace snds
     A two-column grid: small capital names on the left, values on the right, each pair on one
     baseline. Long values wrap and the card is exactly as tall as its text. The one action sits as a
     link under the original: Show in folder, or Locate Original when the file is missing. */
-class SongCard final : public juce::Component
+class SongCard final : public juce::Component, private juce::Timer
 {
 public:
     /** `exists` looks for the original on a background thread: its share may have gone since the song opened. */
@@ -44,6 +44,9 @@ public:
     void resized() override;
 
 private:
+    void checkOriginal();
+    void timerCallback() override { checkOriginal(); } // its disk had too many checks waiting
+
     struct Laid
     {
         juce::TextLayout text;
@@ -54,6 +57,7 @@ private:
     std::vector<Laid> laid;
     juce::File original;
     bool originalAvailable = false;
+    const std::function<bool (const juce::File&)> exists;
     LinkButton action { {} };
     std::unique_ptr<AbandonableTask<bool>> originalCheck;
     int actionY = 0;

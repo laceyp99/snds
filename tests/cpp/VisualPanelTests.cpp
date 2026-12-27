@@ -268,8 +268,16 @@ private:
                                       });
 
             expect (*asked <= 2, "four at once, and two were waiting already");
+            SongCard fifth (song, {}, exists);
+            song.originalFile = juce::File ("\\\\healthy\\music\\song.wav");
+            SongCard healthy (song, {}, [] (const juce::File&) { return true; });
+            expect (test::MessageLoop::pumpUntil ([&] { return healthy.actionButton().isEnabled(); }),
+                    "another disk is not held up");
+            expect (! fifth.actionButton().isEnabled());
             held.release();
-            expect (test::MessageLoop::pumpUntil ([&] { return card.actionButton().isEnabled(); }));
+            expect (test::MessageLoop::pumpUntil (
+                        [&] { return card.actionButton().isEnabled() && fifth.actionButton().isEnabled(); }),
+                    "both recover while they are open");
         }
 
         song.originalAvailable = false;
