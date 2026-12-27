@@ -1,5 +1,8 @@
 #include <juce_core/juce_core.h>
 
+#include <memory>
+#include <vector>
+
 #include "FakeAudioDevice.h"
 #include "TestHelpers.h"
 #include "ui/OriginalPicker.h"
@@ -23,6 +26,7 @@ public:
         const MessageLoop loop; // before any background thread posts to it
         testLocalFolder();
         testDeadFolder();
+        testSlowFolder();
         testDeadFile();
         testClosing();
     }
@@ -31,15 +35,15 @@ private:
     /** A picker whose dialog is only recorded. Everything on \\dead hangs until lookup.release(). */
     struct Rig
     {
-        Rig()
+        explicit Rig (bool foundInTheEnd = false)
         {
-            const auto exists = [held = lookup.function()] (const juce::File& file)
+            const auto exists = [held = lookup.function(), foundInTheEnd] (const juce::File& file)
             {
                 if (! file.getFullPathName().startsWith ("\\\\dead"))
                     return file.exists();
 
                 held ({});
-                return false;
+                return foundInTheEnd;
             };
             OriginalPicker::Environment environment;
             environment.isFolder = exists;
@@ -96,14 +100,38 @@ private:
     {
         beginTest ("OriginalPicker: with a folder that does not answer the dialog opens anyway, once, on the Desktop");
         Rig rig;
+        std::vector<bool> slow;
+        rig.picker->onSlowFolder = [&] (bool isSlow) { slow.push_back (isSlow); };
+        const auto start = juce::Time::getMillisecondCounterHiRes();
         rig.pick (juce::File ("\\\\dead\\x"));
-        rig.pick (juce::File ("\\\\dead\\x")); // an impatient second click
         expect (rig.starts.empty(), "the caller is not kept waiting for the grace time");
-        expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }));
+        expect (MessageLoop::pumpUntil ([&] { return ! slow.empty(); }));
+        expect (rig.starts.empty() && slow == std::vector<bool> { true }, "the user is told first");
+
+        while (rig.starts.empty() && juce::Time::getMillisecondCounterHiRes() - start < 6000.0)
+        {
+            rig.pick (juce::File ("\\\\dead\\x")); // impatient clicks do not start the wait over
+            MessageLoop::pump (100);
+        }
+
+        expect (slow == std::vector<bool> { true, false });
         rig.lookup.release();
         MessageLoop::pump (400);
         expectEquals (static_cast<int> (rig.starts.size()), 1, "a late answer does not open a second one");
         expect (! rig.starts.empty() && rig.starts[0] == desktop());
+    }
+
+    void testSlowFolder()
+    {
+        beginTest ("OriginalPicker: a folder that answers late, but in time, is still where the dialog opens");
+        const juce::File folder ("\\\\dead\\x");
+        Rig rig { true };
+        rig.pick (folder);
+        MessageLoop::pump (600);
+        expect (rig.starts.empty());
+        rig.lookup.release();
+        expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }, 1000));
+        expect (rig.starts.size() == 1 && rig.starts[0] == folder);
     }
 
     void testDeadFile()

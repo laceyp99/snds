@@ -98,6 +98,7 @@ private:
     void updateCacheLock();
     void removeFromCache (std::optional<juce::String> key); // nullopt: clear everything
     void verifyCachedSong (const juce::String& key);
+    void showSlowFolder (bool slow); // a notice while Locate waits for a folder
     void recordRecent (const OpenSong& song);
     void openLibraryItem (const LibraryItem& item);
     void locateLibraryItem (const LibraryItem& item);

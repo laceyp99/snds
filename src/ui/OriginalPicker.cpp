@@ -1,11 +1,14 @@
 #include "ui/OriginalPicker.h"
 
+#include <utility>
+
 namespace snds
 {
 namespace
 {
-constexpr int frameMs = 20;        // waited for on the spot: a normal disk has answered
-constexpr int folderGraceMs = 300; // then the dialog opens without the folder
+constexpr int frameMs = 20;    // waited for on the spot: a normal disk has answered
+constexpr int slowMs = 300;    // then the user is told
+constexpr int giveUpMs = 2000; // then the dialog opens without the folder
 
 juce::File fallbackFolder()
 {
@@ -36,6 +39,11 @@ void OriginalPicker::pick (const juce::String& title, const juce::File& folder, 
     dialogTitle = title;
     onPicked = std::move (picked);
     fileCheck.reset();
+
+    if (isTimerRunning() && folder == askedFolder)
+        return; // clicked again: the wait goes on, it does not start over
+
+    askedFolder = folder;
     folderCheck = std::make_unique<AbandonableTask<juce::File>> (
         env.dispatcher,
         [folder, isFolder = env.isFolder]
@@ -48,18 +56,28 @@ void OriginalPicker::pick (const juce::String& title, const juce::File& folder, 
     if (const auto start = folderCheck->waitBriefly (frameMs))
         open (*start);
     else
-        startTimer (folderGraceMs);
+        startTimer (slow ? giveUpMs : slowMs);
 }
 
 void OriginalPicker::timerCallback()
 {
-    open (fallbackFolder());
+    if (slow)
+        return open (fallbackFolder());
+
+    slow = true;
+    startTimer (giveUpMs - slowMs);
+
+    if (onSlowFolder)
+        onSlowFolder (true);
 }
 
 void OriginalPicker::open (const juce::File& start)
 {
     stopTimer();
     folderCheck.reset();
+
+    if (std::exchange (slow, false) && onSlowFolder)
+        onSlowFolder (false);
 
     if (env.show != nullptr)
         env.show (dialogTitle, start, [this] (const juce::File& file) { chosen (file); });

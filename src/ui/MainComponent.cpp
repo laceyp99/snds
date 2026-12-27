@@ -68,6 +68,7 @@ MainComponent::MainComponent (WorkerLocation location,
     };
     noticeBanner.onPreferredHeightChanged = [this] { resized(); };
     addChildComponent (noticeBanner);
+    originalPicker.onSlowFolder = [this] (bool slow) { showSlowFolder (slow); };
     transport.onRecovery = [this] (RecoveryKind kind) { handleRecovery (kind); };
     songPanel.onRendererFallback = [this] (const RendererFallbackInfo& info) { reportRendererFallback (info); };
     readinessPanel.onPreferredHeightChanged = [this] { resized(); };
@@ -372,6 +373,28 @@ void MainComponent::chooseOriginalFile()
                              if (hasOpenSong() && session->openSong()->entry.key == key)
                                  session->locateOriginal (file);
                          });
+}
+
+void MainComponent::showSlowFolder (bool slow)
+{
+    constexpr auto code = "folder_slow";
+
+    if (slow && ! noticeBanner.getReport()) // never over a notice that was not read yet
+    {
+        ErrorReport report;
+        report.area = FailureArea::importFile;
+        report.severity = Severity::info;
+        report.code = code;
+        report.message = "Looking for the song's folder...";
+        report.guidance = "Its drive or server is slow to answer. The file window opens in a moment.";
+        noticeBanner.setReport (report);
+    }
+    else if (! slow && noticeBanner.getReport() && noticeBanner.getReport()->code == code)
+    {
+        noticeBanner.setReport (std::nullopt);
+    }
+
+    resized();
 }
 
 void MainComponent::recordRecent (const OpenSong& song)
