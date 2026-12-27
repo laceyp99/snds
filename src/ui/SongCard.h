@@ -1,11 +1,13 @@
 #pragma once
 
+#include "app/AsyncTask.h"
 #include "app/SongSession.h"
 #include "ui/Keys.h"
 
 #include <juce_gui_basics/juce_gui_basics.h>
 
 #include <functional>
+#include <memory>
 #include <vector>
 
 namespace snds
@@ -20,7 +22,11 @@ namespace snds
 class SongCard final : public juce::Component
 {
 public:
-    SongCard (const OpenSong& song, const juce::String& visualsDetail);
+    /** `exists` looks for the original on a background thread: its share may have gone since the song opened. */
+    SongCard (
+        const OpenSong& song,
+        const juce::String& visualsDetail,
+        std::function<bool (const juce::File&)> exists = [] (const juce::File& file) { return file.existsAsFile(); });
 
     /** Locate Original was pressed (the original is unavailable). */
     std::function<void()> onLocateOriginal;
@@ -49,6 +55,7 @@ private:
     juce::File original;
     bool originalAvailable = false;
     LinkButton action { {} };
+    std::unique_ptr<AbandonableTask<bool>> originalCheck;
     int actionY = 0;
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SongCard)

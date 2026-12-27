@@ -1,5 +1,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "FakeAudioDevice.h"
+#include "TestHelpers.h"
 #include "app/MixService.h"
 #include "rendering/VisualStatus.h"
 #include "ui/FullscreenVisuals.h"
@@ -236,6 +238,23 @@ private:
             expectEquals (valueOf (card, "ORIGINAL"), song.originalFile.getFullPathName());
             expectEquals (card.actionButton().getButtonText(), juce::String ("Show in folder"));
             expect (! card.actionButton().isEnabled(), "nothing to show when the file is not there");
+        }
+
+        {
+            // The share went away after the song opened: the card opens at once and the link waits for the answer.
+            const test::ScopedTempDirectory temp;
+            song.originalFile = temp.child ("song.wav");
+            song.originalFile.replaceWithText ("x");
+            test::HeldLookup held;
+            const auto exists = [lookup = held.function()] (const juce::File& file)
+            { return lookup (file).has_value(); };
+            SongCard card (song, {}, exists);
+            expect (! card.actionButton().isEnabled());
+            {
+                const SongCard closedWhileWaiting (song, {}, exists);
+            }
+            held.release();
+            expect (test::MessageLoop::pumpUntil ([&] { return card.actionButton().isEnabled(); }));
         }
 
         song.originalAvailable = false;

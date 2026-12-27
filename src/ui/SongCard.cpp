@@ -12,6 +12,7 @@ constexpr int cardWidth = 380;
 constexpr int nameWidth = 84;
 constexpr int rowGap = 9;
 constexpr int linkHeight = 18;
+constexpr int checkGraceMs = 20; // about a frame: a normal disk answers before the card shows
 
 juce::Font nameFont()
 {
@@ -30,7 +31,9 @@ juce::String sampleRateText (int rate)
 }
 } // namespace
 
-SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
+SongCard::SongCard (const OpenSong& song,
+                    const juce::String& visualsDetail,
+                    std::function<bool (const juce::File&)> exists)
     : original (song.originalFile),
       originalAvailable (song.originalAvailable)
 {
@@ -66,7 +69,11 @@ SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
     if (originalAvailable)
     {
         action.setButtonText ("Show in folder");
-        action.setEnabled (original.existsAsFile());
+        originalCheck = std::make_unique<AbandonableTask<bool>> (
+            messageThreadDispatcher(),
+            [exists = std::move (exists), file = original] { return exists (file); },
+            [this] (bool found) { action.setEnabled (found); });
+        action.setEnabled (originalCheck->waitBriefly (checkGraceMs).value_or (false));
         action.onClick = [this] { original.revealToUser(); };
     }
     else
