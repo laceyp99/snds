@@ -69,6 +69,14 @@ bool PrefetchStream::produce()
 
     const auto consumerCounter = unpack (consumed.load (std::memory_order_acquire));
     const auto tail = consumerCounter.generation == producerGeneration ? consumerCounter.count : 0;
+
+    if (tail > producerHead)
+    {
+        // The consumer moved on without what was still to be read: carry on from there.
+        producerHead = tail;
+        published.store (pack ({ producerGeneration, producerHead }), std::memory_order_release);
+    }
+
     const auto free = static_cast<std::int64_t> (ringFrames) - (producerHead - tail);
     // Past the limit, a looping stream carries on from frame 0 (chunks never straddle the wrap).
     const auto absolute = producerStart + producerHead;
@@ -118,7 +126,7 @@ int PrefetchStream::available (std::uint32_t generation) noexcept
     }
 
     const auto head = unpack (published.load (std::memory_order_acquire));
-    return head.generation == generation ? static_cast<int> (head.count - consumerTail) : 0;
+    return head.generation == generation ? static_cast<int> (std::max<std::int64_t> (0, head.count - consumerTail)) : 0;
 }
 
 bool PrefetchStream::read (std::uint32_t generation, float* const* destination, int numFrames) noexcept
@@ -154,11 +162,11 @@ bool PrefetchStream::read (std::uint32_t generation, float* const* destination, 
 
 bool PrefetchStream::catchUp (std::uint32_t generation, std::int64_t count) noexcept
 {
-    const auto skipped = std::min<std::int64_t> (available (generation), count - consumerTail);
+    available (generation); // adopts the generation
 
-    if (skipped > 0)
+    if (consumerTail < count)
     {
-        consumerTail += skipped;
+        consumerTail = count;
         consumed.store (pack ({ generation, consumerTail }), std::memory_order_release);
     }
 
@@ -173,7 +181,7 @@ int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept
         return 0;
 
     const auto tail = unpack (consumed.load (std::memory_order_acquire));
-    return static_cast<int> (head.count - (tail.generation == generation ? tail.count : 0));
+    return static_cast<int> (std::max<std::int64_t> (0, head.count - (tail.generation == generation ? tail.count : 0)));
 }
 
 bool PrefetchStream::hasReachedLimit (std::uint32_t generation) const noexcept
@@ -208,6 +216,13 @@ void PrefetchThread::stop()
     signalThreadShouldExit();
     wake.signal();
     stopThread (5000);
+}
+
+bool PrefetchThread::stopWithin (int timeoutMs)
+{
+    signalThreadShouldExit();
+    wake.signal();
+    return waitForThreadToExit (timeoutMs);
 }
 
 void PrefetchThread::run()

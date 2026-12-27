@@ -50,6 +50,9 @@ struct PlaybackConfig
     stream, the block's remainder is silent, the underrun is counted, and the engine waits for
     safe read-ahead before continuing. Streams therefore stay frame-aligned; the audio is
     delayed by the silence, never skewed.
+
+    The original takes part in that only while it is heard. When it cannot keep up during the stem mix
+    it drops out of the lockstep, nothing waits for it, and it rejoins at the playhead when it can.
 */
 class PlaybackEngine
 {
@@ -105,11 +108,12 @@ public:
     /** Adds the original to a song that was loaded without one. The transport, the loop and the
         sound are untouched, playing or paused: the stream starts at the playhead on its own thread
         and joins the stems once it holds safe read-ahead. Until then, choosing it while playing keeps the
-        stem mix sounding, and a start waits for it. Returns false if no song is loaded, it has
+        stem mix sounding, and a start or seek waits for it. Returns false if no song is loaded, it has
         an original already, or the sample rates differ. */
     bool attachOriginal (std::unique_ptr<FrameSource> source);
 
-    /** Returns false (and stays on the stem mix) if there is no original. */
+    /** Returns false (and stays on the stem mix) if there is no original. If the original has fallen
+        behind, the stem mix plays on until it has caught up. */
     bool setOriginalSelected (bool shouldPlayOriginal);
     bool isOriginalSelected() const noexcept { return originalSelected.load (std::memory_order_acquire); }
 
@@ -165,6 +169,7 @@ private:
 
     void publishStatus (const Session& session) noexcept;
     void requestSeek (std::int64_t frame);
+    static void retire (std::unique_ptr<Session> session);
 
     const PlaybackConfig config;
     std::function<std::unique_ptr<StemMixStage>()> mixStageFactory;

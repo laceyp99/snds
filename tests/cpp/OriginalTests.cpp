@@ -490,6 +490,7 @@ struct GatedSource final : FrameSource
     bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
     {
         gate->wait (20000);
+        framesRead += numFrames;
 
         for (int c = 0; c < 2; ++c)
             for (int i = 0; i < numFrames; ++i)
@@ -501,6 +502,7 @@ struct GatedSource final : FrameSource
     const std::int64_t length;
     const float scale;
     const std::shared_ptr<juce::WaitableEvent> gate; // manual reset: stays open
+    static inline std::atomic<std::int64_t> framesRead { 0 };
 };
 
 class OriginalABTests final : public juce::UnitTest
@@ -523,6 +525,11 @@ public:
         testAttachWhilePlaying();
         testAttachWhilePaused();
         testAttachRefusals();
+        testStallDuringStemMix();
+        testSeekDuringStall();
+        testChoosingAStalledOriginal();
+        testStallWhileHeard();
+        testUnloadDuringStall();
     }
 
 private:
@@ -973,6 +980,226 @@ private:
         expect (engine.attachOriginal (gated (30000, gate)));
         expect (engine.getReservedBytes() > before);
         expect (! engine.attachOriginal (gated (30000, gate)), "only one");
+    }
+
+    /** A looping song that plays Stem Mix with its original (half as loud) in step. */
+    struct Playing
+    {
+        explicit Playing (std::int64_t songLength)
+            : length (songLength)
+        {
+            gate->signal();
+            engine.prepare (44100.0, 512);
+            auto sources = makeMarkerSources (rate, length);
+            sources.original = gated (length, gate);
+            engine.setLooping (true);
+            engine.load (std::move (sources));
+            engine.waitForReadAhead (512, 20000);
+            engine.play();
+            append (all, engine, 20);
+        }
+
+        ~Playing() { gate->signal(); }
+
+        void stall() { gate->reset(); }
+        void recover() { gate->signal(); }
+        void run (int blocks) { append (all, engine, blocks); }
+
+        /** Whether [from, to) of the output is `scale` times the right song frames, bit for bit. */
+        bool isExactly (float scale, std::int64_t from, std::int64_t to) const
+        {
+            for (auto i = from; i < to; ++i)
+            {
+                const auto song = i % length;
+
+                if (song > 400 && song < length - 400 // away from the dip around the loop seam
+                    && (all.left[static_cast<size_t> (i)] != scale * expectedUnitySum (song, 0)
+                        || all.right[static_cast<size_t> (i)] != scale * expectedUnitySum (song, 1)))
+                    return false;
+            }
+
+            return true;
+        }
+
+        const std::int64_t length;
+        const std::shared_ptr<juce::WaitableEvent> gate = std::make_shared<juce::WaitableEvent> (true);
+        PlaybackEngine engine;
+        Rendered all;
+    };
+
+    static constexpr int stallBlocks = 400; // 4.6 s: more than the 2 s of read-ahead
+
+    void testStallDuringStemMix()
+    {
+        beginTest (
+            "OriginalAB: an original that stalls while Stem Mix plays costs no sound, through loop wraps, and is "
+            "aligned when it is back");
+        Playing song (60013);
+        song.stall();
+        song.run (stallBlocks);
+        expectEquals (song.engine.getUnderrunCount(), 0);
+        expect (song.isExactly (1.0f, ramp, song.all.size()), "the stem mix never stops or shifts");
+
+        const auto before = GatedSource::framesRead.load();
+        song.recover();
+        song.run (60);
+        const auto read = GatedSource::framesRead.load() - before;
+        expect (read < 2 * rate + 60 * 512 + 8 * 4096, "what was missed is skipped, not read: " + juce::String (read));
+
+        expect (song.engine.setOriginalSelected (true));
+        const auto chosen = song.all.size();
+        song.run (100);
+        expect (song.isExactly (0.5f, chosen + 1323 + 512, song.all.size()), "sample-aligned");
+        song.engine.setOriginalSelected (false);
+        const auto back = song.all.size();
+        song.run (100);
+        expect (song.isExactly (1.0f, back + 1323 + 512, song.all.size()));
+        expectEquals (song.engine.getUnderrunCount(), 0);
+        expectEquals (static_cast<juce::int64> (song.engine.getPositionFrames()),
+                      static_cast<juce::int64> (song.all.size() % song.length));
+
+        beginTest ("OriginalAB: a song ends normally while its original stalls");
+        Playing ending (length); // three times the read-ahead
+        ending.engine.setLooping (false);
+        ending.stall();
+        ending.run (static_cast<int> (length / 512) + 20);
+        expect (! ending.engine.isPlaying() && ending.engine.hasReachedEnd());
+        expectEquals (ending.engine.getUnderrunCount(), 0);
+    }
+
+    void testSeekDuringStall()
+    {
+        beginTest ("OriginalAB: seeks are heard at once in Stem Mix while the original stalls, and it returns aligned");
+        Playing song (length);
+        song.stall();
+
+        for (const std::int64_t target : { 150000, 20000, 90000 })
+        {
+            song.engine.seek (target);
+            Rendered after;
+            append (after, song.engine, 40);
+            const auto start = findScaledRun (after, target + ramp - 1, 3000, 1.0f);
+            expect (start >= 0 && start < 20 * 512, "audible after " + juce::String (start) + " frames");
+        }
+
+        song.recover();
+        Rendered settle;
+        append (settle, song.engine, 40);
+        song.engine.setOriginalSelected (true);
+        append (settle, song.engine, 20);
+        const auto position = song.engine.getPositionFrames();
+        Rendered original;
+        append (original, song.engine, 20);
+        expectEquals (static_cast<juce::int64> (findScaledRun (original, position, 5000, 0.5f)), (juce::int64) 0);
+        expectEquals (song.engine.getUnderrunCount(), 0);
+    }
+
+    void testChoosingAStalledOriginal()
+    {
+        beginTest ("OriginalAB: choosing an original that has fallen behind keeps the stem mix until it has caught up");
+        Playing song (60013);
+        song.stall();
+        song.run (stallBlocks);
+        song.engine.setOriginalSelected (true);
+        song.run (50);
+        const auto recovered = song.all.size();
+        expect (song.isExactly (1.0f, ramp, recovered));
+        song.recover();
+        song.run (150);
+        expect (song.isExactly (0.5f, recovered + 80 * 512, song.all.size()), "then the original, aligned");
+        bool bounded = true;
+
+        for (auto i = recovered; i < song.all.size(); ++i)
+            if (const auto frame = i % song.length; frame > 400 && frame < song.length - 400)
+            {
+                const auto stems = expectedUnitySum (frame, 0);
+                const auto out = song.all.left[static_cast<size_t> (i)];
+                bounded = bounded && out <= stems && out >= 0.5f * stems;
+            }
+
+        expect (bounded, "a crossfade, no gap");
+        expectEquals (song.engine.getUnderrunCount(), 0);
+    }
+
+    void testStallWhileHeard()
+    {
+        beginTest ("OriginalAB: an original that stalls while it is heard waits, never swapping the mix in, unless "
+                   "Stem Mix is chosen");
+        Playing song (length);
+        song.engine.setOriginalSelected (true);
+        song.run (20);
+        song.stall();
+        song.run (stallBlocks);
+        expectEquals (song.engine.getUnderrunCount(), 1);
+        expect (song.engine.isBuffering() && song.engine.isPlaying());
+        const auto held = song.engine.getPositionFrames();
+        expect (std::all_of (song.all.left.end() - 5000, song.all.left.end(), [] (float v) { return v == 0.0f; }));
+
+        song.engine.setOriginalSelected (false);
+        Rendered mix;
+        append (mix, song.engine, 20);
+        expect (findScaledRun (mix, held + ramp - 1, 3000, 1.0f) >= 0, "Stem Mix goes on from there at once");
+        expectEquals (song.engine.getUnderrunCount(), 1);
+    }
+
+    /** Counts itself out, to show that a stem's file would be closed. */
+    struct CountedSource final : FrameSource
+    {
+        explicit CountedSource (std::unique_ptr<FrameSource> innerToUse)
+            : inner (std::move (innerToUse))
+        {
+            ++alive;
+        }
+
+        ~CountedSource() override { --alive; }
+        int getSampleRate() const noexcept override { return inner->getSampleRate(); }
+        std::int64_t getLengthInFrames() const noexcept override { return inner->getLengthInFrames(); }
+
+        bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+        {
+            return inner->read (startFrame, destination, numFrames);
+        }
+
+        std::unique_ptr<FrameSource> inner;
+        static inline std::atomic<int> alive { 0 };
+    };
+
+    void testUnloadDuringStall()
+    {
+        beginTest ("OriginalAB: unloading or replacing a song while its original stalls returns at once with the stems "
+                   "closed");
+        const auto gate = std::make_shared<juce::WaitableEvent> (true);
+
+        for (const bool replace : { false, true })
+        {
+            PlaybackEngine engine;
+            engine.prepare (44100.0, 512);
+            auto sources = makeMarkerSources (rate, length);
+
+            for (auto& stem : sources.stems)
+                stem = std::make_unique<CountedSource> (std::move (stem));
+
+            sources.original = std::make_unique<CountedSource> (gated (length, gate));
+            expect (engine.load (std::move (sources)));
+            juce::Thread::sleep (50); // the original's thread is in its first read
+            const auto start = juce::Time::getMillisecondCounterHiRes();
+
+            if (replace)
+                expect (engine.load (makeMarkerSources (rate, length)));
+            else
+                engine.unload();
+
+            const auto elapsed = juce::Time::getMillisecondCounterHiRes() - start;
+            expect (elapsed < 1000.0, juce::String (elapsed) + " ms");
+            expectEquals (CountedSource::alive.load(), 1, "only the original is left, to its own thread");
+            gate->signal();
+
+            for (int i = 0; i < 400 && CountedSource::alive > 0; ++i)
+                juce::Thread::sleep (5);
+
+            expectEquals (CountedSource::alive.load(), 0, "and it is closed when the read returns");
+            gate->reset();
+        }
     }
 };
 

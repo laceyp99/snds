@@ -187,10 +187,17 @@ thread fades out (10 ms), publishes the seek itself, and every stream refills; p
 only when all streams hold safe read-ahead (250 ms). Each chunk is read from all streams or from
 none, so an underrun is silence plus a re-buffer, never skew.
 
-An original attached mid-song starts its stream at the playhead. The audio thread drops what the stems
-have played meanwhile, and the original joins the lockstep above once it is level with them and holds
-safe read-ahead. Until it has joined, the stem mix does not wait for it: choosing Original while playing
-crossfades when it joins, and a start on Original waits for it.
+**The original never holds up the stem mix.** It is in the lockstep above only while it keeps up. When
+it cannot supply a chunk, or safe read-ahead at a start or seek, and it is not heard (Stem Mix is chosen
+and any crossfade is over), it leaves the lockstep and the stems play on. It rejoins, sample-aligned, once
+it holds safe read-ahead from the stems' frame on. An original attached mid-song joins the same way.
+Meanwhile the audio thread keeps moving the stream's consumed counter with the stems, and the prefetch
+thread carries on from there, so the frames missed during a long stall are never read. Choosing Original
+while it is behind keeps the stem mix playing and crossfades when it rejoins; a start or seek on Original waits
+for it, and an original that stalls while it is heard is an underrun like any other.
+
+Unloading a song closes the stem files at once. If a read of the original hangs, its stream and thread are left
+to end by themselves instead of blocking the message thread.
 
 **Obligations for what plugs in.**
 - The stem mix stage (`StemMixStage`, `dsp::MixProcessor`) obeys the callback rules: allocate in

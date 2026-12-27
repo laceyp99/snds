@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <limits>
+#include <thread>
 
 namespace snds::audio
 {
@@ -17,6 +18,7 @@ namespace
 constexpr double rampSeconds = 0.010;     // play / pause / seek fades, in device frames
 constexpr double wrapFadeSeconds = 0.005; // dip around the loop seam, in source frames
 constexpr double abFadeSeconds = 0.030;   // Original / Stem Mix crossfade, in source frames
+constexpr int originalStopMs = 50;        // how long unloading waits for a read of the original
 } // namespace
 
 //==============================================================================
@@ -173,8 +175,8 @@ struct PlaybackEngine::Session
             std::min<std::int64_t> (safeFrames, std::max<std::int64_t> (0, length - readPosition)));
     }
 
-    /** Audio thread: an original added mid-song takes part once it has reached the stems' frame with
-        safe read-ahead. From then on it is read in lockstep, and waited for, like a stem. */
+    /** Audio thread: an original added mid-song, or one that fell behind, takes part once it holds safe
+        read-ahead from the stems' frame on. It is then read in lockstep with them. */
     void joinOriginal() noexcept
     {
         if (originalJoined)
@@ -185,24 +187,35 @@ struct PlaybackEngine::Session
                 stream->catchUp (generation, pushedReal) && stream->available (generation) >= safeReadAhead();
     }
 
+    /** The original sounds, alone or in the crossfade (or will, when starting from silence). Only then
+        does anything wait for it. */
+    bool hearsOriginal() const noexcept { return abIndex > 0; }
+
+    /** Audio thread: whether the stems may go on, given what the original holds. An original that is
+        not heard never holds them up: if it is short it leaves the lockstep, to rejoin later. */
+    bool originalAllows (int frames) noexcept
+    {
+        joinOriginal();
+
+        if (originalJoined && original.load (std::memory_order_relaxed)->available (generation) >= frames)
+            return true;
+
+        if (hearsOriginal())
+            return false;
+
+        originalJoined = false;
+        return true;
+    }
+
     bool hasSafeReadAhead() noexcept
     {
         const auto needed = safeReadAhead();
-        joinOriginal();
 
         for (auto& stream : stems)
             if (stream->available (generation) < needed)
                 return false;
 
-        if (originalJoined)
-            return original.load (std::memory_order_relaxed)->available (generation) >= needed;
-
-        return ! waitsForOriginal(); // not there yet: only a listener who chose it waits
-    }
-
-    bool waitsForOriginal() const noexcept
-    {
-        return ! originalJoined && originalWanted.load (std::memory_order_relaxed);
+        return originalAllows (needed);
     }
 
     //==============================================================================
@@ -222,9 +235,7 @@ struct PlaybackEngine::Session
             if (stream->available (generation) < count)
                 return seek.load().generation == generation ? Pull::starved : Pull::seekRaced;
 
-        joinOriginal();
-
-        if (originalJoined && original.load (std::memory_order_relaxed)->available (generation) < count)
+        if (! originalAllows (count))
             return seek.load().generation == generation ? Pull::starved : Pull::seekRaced;
 
         std::array<const float* const*, stemCount> inputs {};
@@ -256,10 +267,7 @@ struct PlaybackEngine::Session
     void applyReference (float* const* mixed, int count) noexcept
     {
         if (! originalJoined)
-        {
-            abIndex = 0; // the stem mix is what sounds, so a choice already made fades in from it on joining
-            return;
-        }
+            return; // the stem mix sounds; a choice already made fades in from it on joining
 
         float* originalChannels[2] = { originalBuffer[0].data(), originalBuffer[1].data() };
 
@@ -410,7 +418,7 @@ struct PlaybackEngine::Session
         {
             abIndex = originalWanted.load (std::memory_order_relaxed) ? abFade : 0;
 
-            if (waitsForOriginal())
+            if (hearsOriginal() && ! originalJoined)
                 ready = false;
         }
 
@@ -651,8 +659,28 @@ bool PlaybackEngine::load (PlaybackSources sources, std::int64_t startFrame)
         loaded.store (true, std::memory_order_release);
     }
 
-    retired.reset(); // joins the old prefetch thread outside the lock
+    retire (std::move (retired)); // joins the old prefetch threads outside the lock
     return true;
+}
+
+/** Ends a session that is no longer reachable from the audio thread. The stem files are closed on
+    return. A read of the original that hangs (storage that stopped answering) cannot be interrupted, so
+    what it uses is left to a thread that waits for it. */
+void PlaybackEngine::retire (std::unique_ptr<Session> session)
+{
+    if (session == nullptr)
+        return;
+
+    session->prefetch.stop();
+    session->mix.reset(); // it may refer to the mix service
+
+    for (auto& stem : session->stems)
+        stem.reset();
+
+    if (! session->originalPrefetch.stopWithin (originalStopMs))
+        std::thread ([left = std::shared_ptr<Session> (std::move (session))]
+                     { left->originalPrefetch.stopWithin (-1); })
+            .detach();
 }
 
 void PlaybackEngine::unload()
@@ -675,7 +703,7 @@ void PlaybackEngine::unload()
         reservedBytes.store (0);
     }
 
-    retired.reset();
+    retire (std::move (retired));
 }
 
 //==============================================================================

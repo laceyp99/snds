@@ -60,8 +60,9 @@ public:
         Returns false, consuming nothing, if a seek raced the copy. */
     bool read (std::uint32_t generation, float* const* destination, int numFrames) noexcept;
 
-    /** Drops buffered frames until `count` frames of the generation are consumed in all, for a
-        stream that joined late. Returns false while the producer has not read that far yet. */
+    /** Moves on to `count` frames consumed in the generation, without the frames in between, for a stream
+        that joins late or fell behind. If they are not read yet the producer skips them too, so catching
+        up costs no reading of what was missed. Returns false if it cannot be moved there. */
     bool catchUp (std::uint32_t generation, std::int64_t count) noexcept;
 
     //==============================================================================
@@ -140,6 +141,10 @@ public:
     void add (PrefetchStream& stream);
     void start();
     void stop();
+
+    /** Asks the thread to end and waits. Returns false if a read still holds it after `timeoutMs`
+        (-1: no limit); the streams are then still in use. */
+    bool stopWithin (int timeoutMs);
 
     /** Wakes the thread after a seek so it does not wait out its idle sleep. */
     void notify() { wake.signal(); }

@@ -329,6 +329,7 @@ public:
         testResamplingPaths();
         testOriginalAB();
         testOriginalAttachedWhilePlaying();
+        testOriginalStalls();
         testLoopAndEnd();
         testTransportChurn();
         testUnderrun();
@@ -478,6 +479,77 @@ private:
         expect (engine.attachOriginal (std::move (original)));
         engine.setOriginalSelected (true);
         expectClean (harness.run (engine, 60, 480), "joining and crossfading");
+    }
+
+    void testOriginalStalls()
+    {
+        beginTest ("AuditCallback: an original that stalls leaves the stems, is skipped forward and rejoins");
+
+        struct Gated final : FrameSource
+        {
+            Gated (std::unique_ptr<FrameSource> innerToUse, juce::WaitableEvent& gateToUse)
+                : inner (std::move (innerToUse)),
+                  gate (gateToUse)
+            {
+            }
+
+            int getSampleRate() const noexcept override { return inner->getSampleRate(); }
+            std::int64_t getLengthInFrames() const noexcept override { return inner->getLengthInFrames(); }
+
+            bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+            {
+                gate.wait (20000);
+                return inner->read (startFrame, destination, numFrames);
+            }
+
+            std::unique_ptr<FrameSource> inner;
+            juce::WaitableEvent& gate;
+        };
+
+        juce::WaitableEvent gate (true);
+        gate.signal();
+        Harness harness;
+        harness.addOriginal();
+        harness.sources.original = std::make_unique<Gated> (std::move (harness.sources.original), gate);
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        engine.setLooping (true);
+        expect (engine.load (std::move (harness.sources)));
+        engine.play();
+        expectClean (harness.run (engine, 20, 480), "in step");
+
+        const auto paced = [&] (int blocks, const juce::String& what, bool sound)
+        {
+            Totals total;
+
+            for (int i = 0; i < blocks; ++i)
+            {
+                const auto part = harness.run (engine, 1, 480, 2, false);
+                total.allocations += part.allocations;
+                total.releases += part.releases;
+                total.blocks += part.blocks;
+                total.peak = std::max (total.peak, part.peak);
+                juce::Thread::sleep (2);
+            }
+
+            expectClean (total, what, sound);
+        };
+
+        gate.reset();
+        paced (300, "stalled, Stem Mix", true);
+        expectEquals (engine.getUnderrunCount(), 0);
+        engine.seek (60000);
+        paced (20, "a seek during the stall", true);
+        engine.setOriginalSelected (true);
+        paced (20, "chosen during the stall", true);
+        gate.signal();
+        paced (100, "caught up, crossfading", true);
+        gate.reset();
+        paced (300, "stalled while heard", true);
+        expectEquals (engine.getUnderrunCount(), 1);
+        engine.setOriginalSelected (false);
+        paced (20, "back to Stem Mix", true);
+        gate.signal();
     }
 
     void testLoopAndEnd()
