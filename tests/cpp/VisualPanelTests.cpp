@@ -751,7 +751,7 @@ private:
             [&]
             {
                 panel.tickVisuals();
-                return panel.getVisualHost().status().frames > 5;
+                return panel.getVisualHost().status().frames > 2;
             },
             8000));
         expect (panel.getVisualHost().tier() == RenderTier::gl);
@@ -766,7 +766,7 @@ private:
             [&]
             {
                 panel.tickVisuals();
-                return panel.getVisualHost().status().frames > framesBefore + 20;
+                return panel.getVisualHost().status().frames > framesBefore + 3; // still art: the heartbeat
             },
             8000));
         expect (panel.getVisualHost().tier() == RenderTier::gl);
@@ -782,7 +782,7 @@ private:
             [&]
             {
                 panel.tickVisuals();
-                return panel.getVisualHost().status().frames > framesAfter + 20;
+                return panel.getVisualHost().status().frames > framesAfter + 3;
             },
             8000));
         expect (panel.getVisualHost().tier() == RenderTier::gl);

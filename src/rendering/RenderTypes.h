@@ -130,8 +130,8 @@ struct RendererStatus
     std::int64_t frames = 0;
     double msSinceLastFrame = -1.0; // -1 before the first frame
     double maxFrameGapMs = 0.0;
-    double averageFrameMs = 0.0;    // GL: the time between frames (smoothed); CPU: the cost of a paint
-    double msSinceHeartbeat = -1.0; // GL: the render thread is alive if this stays small; -1 = no such thread
+    double averageFrameMs = 0.0; // GL: time between frames while the picture moves, 0 when still; CPU: cost of a paint
+    double msSinceHeartbeat = -1.0; // GL: how long a requested frame is overdue (0: none is); -1 = no render thread
     int glErrors = 0;
     FallbackCause lastFailure = FallbackCause::none;
     juce::String lastFailureDetail;

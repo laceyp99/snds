@@ -430,15 +430,25 @@ trying the fallbacks by hand: environment variable `SNDS_RENDER`, a comma list o
 - **Capability.** OpenGL 3.2 core with GLSL 1.50 is requested, but the version the driver reports
   after the context exists is what is checked (a failed request silently becomes a legacy context).
   Release contexts have no `glGetError`, so failures are found by that check, the shader log,
-  resource setup and a 2 s frame watchdog.
-- **Pacing.** About 60 fps: the swap interval follows the display refresh (144 Hz gives 2, so 72
-  fps) and a 13.3 ms frame floor stops a render loop spinning if a driver ignores it. The CPU tier
-  paints at 60 Hz from the host's timer, drops to 30 Hz when paints average over 8 ms, and gives up
-  (to static) above 12 ms. No render loop runs while the window is hidden or minimised.
+  resource setup and a 2 s watchdog on requested frames.
+- **Pacing.** A frame is drawn when the picture could have changed, not in a loop. The GL shader
+  depends only on the artwork, the effects and the surface size, so `FrameRequests` asks for a frame
+  when new artwork arrives, when the effects differ from the ones handed over last (the panel steps
+  them at 30 Hz, down to the settled value), and when the surface is uncovered or the window comes
+  back. JUCE asks when the surface is resized or its context is created. When nothing changes, a
+  heartbeat draws 2 frames a second. Nothing is asked for while the window is hidden or minimised.
+  The ceiling is about 60 fps: the swap interval follows the display refresh (144 Hz gives 2, so 72
+  fps) and frames start at least 13.3 ms apart if a driver ignores it. The CPU tier picks up changes
+  at 60 Hz from the host's timer, drops to 30 Hz when paints average over 8 ms, and gives up (to
+  static) above 12 ms; it paints nothing while the picture is still. The status line shows a frame
+  rate only while the picture moves.
 - **Hung drivers.** Detaching an OpenGL context blocks until its render thread finishes the frame,
   and so does hiding or shrinking the component it is attached to (JUCE detaches it). A hung GL
   renderer is therefore *retired*: its surface is moved off-screen, the next tier takes over, and
-  it is detached only once its render thread answers again (no heartbeat for 1 s means hung). If the
+  it is detached only once its render thread answers again. An idle render thread draws nothing, so
+  hung means that a *requested* frame is overdue: by 1 s for this decision, by 2 s for the watchdog
+  that starts the fallback. A driver that dies under a still picture is noticed at the next heartbeat,
+  so up to about 0.6 s later than while the picture moves. If the
   app closes first, the hung renderer and its surface are leaked on purpose. Measured with a
   simulated 3.5 s render-thread hang: worst message-thread gap 15 ms.
 - **Threads.** The render thread never touches message-thread state: it reports through atomics

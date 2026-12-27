@@ -22,7 +22,8 @@ namespace snds::rendering
     components, not children of this one.
 
     Pacing. The host's timer runs at the rate the current tier asks for (about 60 Hz only for the
-    CPU tier, which paints on this thread; 10 Hz health checks for GL; 2 Hz for static).
+    CPU tier, which paints on this thread; 10 Hz health checks for GL; 2 Hz for static). The CPU
+    tier is painted only on ticks where the artwork or the effects changed.
 
     Hung drivers. Detaching an OpenGL context blocks until its render thread finishes its frame,
     which never happens if the driver hung. So a GL renderer that failed is not detached on the spot:
@@ -67,8 +68,8 @@ public:
     /** Called on the message thread after each step down the ladder. */
     void setFallbackListener (FallbackListener listener) { onFallback = std::move (listener); }
 
-    /** One health check and, for the CPU tier, one frame; the host's timer calls this. Public so
-        tests can drive it. */
+    /** One health check and, for the CPU tier, one frame if the picture changed; the host's timer
+        calls this. Public so tests can drive it. */
     void tick();
 
     /** The timer rate the host is running at (0 when stopped). */
@@ -112,6 +113,7 @@ private:
     void pollRetired();
     void updateTimer();
     void parkSurface();
+    void deliverEffects (const EffectParams& before);
     static bool isHung (const RendererStatus& status) noexcept;
 
     EffectParams effectiveEffects() const noexcept { return staticMode ? EffectParams() : effects; }
@@ -138,6 +140,7 @@ private:
     ArtworkInput artwork;
     EffectParams effects;
     bool staticMode = false;
+    bool cpuFrameDue = false; // the picture changed since the CPU tier was last asked to paint
     std::vector<FallbackEvent> fallbackEvents;
     FallbackListener onFallback;
 

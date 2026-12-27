@@ -403,7 +403,7 @@ private:
             [&]
             {
                 return host.tier() == s.expectedTier && host.status().ready == (s.expectedTier == RenderTier::gl)
-                    && (s.expectedTier != RenderTier::gl || host.status().frames > 5);
+                    && (s.expectedTier != RenderTier::gl || host.status().frames > 2);
             },
             8000);
         Pump::run (200);
@@ -425,7 +425,7 @@ private:
         {
             expect (host.events().empty());
             expect (status.gpu.meetsMinimum && status.gpu.major * 10 + status.gpu.minor >= 32);
-            expect (status.frames > 5 && status.attached);
+            expect (status.frames > 2 && status.attached);
         }
         else
         {

@@ -22,6 +22,8 @@ namespace snds::rendering
       - The render thread never touches message-thread state. It reports through atomics and one
         callAsync, and only the message thread detaches the context.
 
+    Frames are drawn on request (FrameRequests), not in a loop: the shader does not depend on time.
+
     The host component must be showing (have a native peer) for the context to be created; if it
     is not yet, creation happens when it appears and tick() reports a failure if it never does.
 */
@@ -45,7 +47,7 @@ public:
     RendererStatus status() const override;
     void setFailureCallback (FailureCallback callback) override;
 
-    /** The watchdog: no frame for this long while the host is visible is a failure. */
+    /** The watchdog: a requested frame overdue for this long while the host is visible is a failure. */
     static constexpr double watchdogMs = 2000.0;
 
     double preferredTickHz() const noexcept override { return pacing::glHealthHz; }

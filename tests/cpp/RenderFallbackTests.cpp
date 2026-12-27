@@ -2,7 +2,11 @@
 
 #include "rendering/CpuRenderer.h"
 #include "rendering/FramePacing.h"
+#include "rendering/FrameRequests.h"
+#include "rendering/VisualController.h"
 #include "rendering/VisualHost.h"
+
+#include <juce_opengl/juce_opengl.h>
 
 #ifndef NOMINMAX
 #define NOMINMAX
@@ -186,6 +190,9 @@ public:
     {
         const Pump pump;
         testPacing();
+        testFrameRequests();
+        testOverdueFrames();
+        testRepaintOnChange();
         testCpuDrawing();
         testCircularFrame();
         testCpuBudget();
@@ -217,6 +224,236 @@ private:
         expect (minFrameIntervalMs() < 1000.0 / targetFps); // a vsynced 60 Hz loop never has to sleep
         expect (minFrameIntervalMs (30.0) > minFrameIntervalMs (60.0));
         expect (targetFps == 60.0 && cpuFullHz == 60.0 && cpuReducedHz == 30.0);
+    }
+
+    // The GPU tier's frame bookkeeping with a hand-driven clock and a render thread that answers on demand.
+    struct RequestRig
+    {
+        RequestRig() { requests.setDrawable (true); }
+
+        void draw() // what the render thread does with a request
+        {
+            requests.endFrame (requests.beginFrame());
+        }
+
+        // Health ticks for `ms`, answering each request if the render thread is alive. Returns the requests made.
+        int run (double ms, bool alive = true)
+        {
+            const auto before = count;
+
+            for (double t = 0.0; t < ms; t += 100.0)
+            {
+                const auto seen = count;
+                now += 100.0;
+                requests.tick();
+
+                if (alive && count > seen)
+                    draw();
+            }
+
+            return count - before;
+        }
+
+        double now = 0.0;
+        int count = 0;
+        FrameRequests requests { [this] { ++count; }, [this] { return now; } };
+    };
+
+    void testFrameRequests()
+    {
+        beginTest ("The GPU tier asks for a frame when the picture could change, and otherwise only for a heartbeat");
+
+        RequestRig rig;
+        expectEquals (rig.count, 1); // the first frame after attach
+        rig.draw();
+
+        EffectParams effects;
+        rig.requests.effectsChangedTo (effects); // still neutral
+        expectEquals (rig.count, 1);
+        expect (! rig.requests.beginFrame().forChange);
+
+        effects.glow = 0.5f;
+        rig.requests.effectsChangedTo (effects);
+        expectEquals (rig.count, 2);
+        expect (rig.requests.isChanging());
+        const auto frame = rig.requests.beginFrame();
+        expect (frame.forChange);
+        rig.requests.endFrame (frame);
+
+        for (int i = 0; i < 100; ++i)
+            rig.requests.effectsChangedTo (effects); // the panel hands them over on every tick
+        expectEquals (rig.count, 2);
+
+        rig.requests.pictureChanged(); // new artwork or framing
+        expectEquals (rig.count, 3);
+        rig.draw();
+
+        const auto still = rig.run (10000.0);
+        expect (still >= 15 && still <= 20, "heartbeats in 10 s: " + juce::String (still));
+        expect (! rig.requests.isChanging());
+
+        beginTest ("Hidden or minimised: no frames at all, then one at once with the newest values");
+
+        rig.requests.setDrawable (false);
+        const auto hidden = rig.count;
+        effects.glow = 0.7f;
+        rig.requests.effectsChangedTo (effects);
+        rig.requests.pictureChanged();
+        rig.run (5000.0);
+        expectEquals (rig.count, hidden);
+        expectEquals (rig.requests.silentMs(), 0.0); // idle is not hung
+        rig.requests.setDrawable (true);
+        expectEquals (rig.count, hidden + 1);
+        rig.requests.setDrawable (true);
+        expectEquals (rig.count, hidden + 1);
+
+        beginTest ("The easing tail is drawn to its very end: the last frame shows the settled values");
+
+        RequestRig easing;
+        easing.draw();
+        VisualMapper mapper;
+        VisualSettings settings;
+        settings.intensity = 1.0f;
+        dsp::VisualSnapshot loud;
+        loud.drumsPulse = loud.bassDepth = loud.vocalGlow = loud.otherTexture = 1.0f;
+        EffectParams handed, drawn;
+
+        for (int tick = 0; tick < 600; ++tick)
+        {
+            const auto before = easing.count;
+            handed = mapper.update (tick < 60 ? loud : dsp::VisualSnapshot(), settings, 1.0 / 30.0);
+            easing.requests.effectsChangedTo (handed);
+
+            if (easing.count > before)
+            {
+                drawn = handed;
+                easing.draw();
+            }
+
+            expect (drawn == handed);
+        }
+
+        expect (drawn.isNeutral());
+        expect (easing.count > 60 && easing.count < 500, "it stops once settled: " + juce::String (easing.count));
+    }
+
+    void testOverdueFrames()
+    {
+        beginTest ("A hang is seen while idle, and an idle or late-starting render thread is never taken for one");
+
+        RequestRig rig;
+        rig.draw();
+        rig.run (60000.0);
+        expectEquals (rig.requests.silentMs(), 0.0); // a minute of still picture
+
+        // The driver dies right after a finished frame: the next heartbeat goes unanswered.
+        const auto diedAt = rig.now;
+        while (rig.requests.silentMs() <= 2000.0 && rig.now - diedAt < 10000.0)
+            rig.run (100.0, false);
+        expect (rig.now - diedAt <= 2000.0 + pacing::glHeartbeatMs + 200.0,
+                "noticed after " + juce::String (rig.now - diedAt));
+
+        // Music goes on: more requests to a dead thread do not make it look younger.
+        EffectParams effects;
+        effects.depth = 0.5f;
+        const auto silent = rig.requests.silentMs();
+        rig.now += 33.0;
+        rig.requests.effectsChangedTo (effects);
+        expect (rig.requests.silentMs() > silent);
+
+        // It comes back, and nobody asks it for anything more (a retired renderer): it counts as alive.
+        rig.draw();
+        rig.now += 60000.0;
+        expectEquals (rig.requests.silentMs(), 0.0);
+
+        beginTest ("A hang inside a frame counts from the start of that frame");
+
+        rig.requests.pictureChanged();
+        rig.now += 20.0;
+        const auto stuck = rig.requests.beginFrame();
+        rig.now += 1500.0;
+        expectEquals (rig.requests.silentMs(), 1500.0);
+        rig.requests.pictureChanged(); // changed during the frame: that frame does not answer it
+        rig.requests.endFrame (stuck);
+        rig.now += 40.0;
+        expectEquals (rig.requests.silentMs(), 40.0);
+        rig.draw();
+        expectEquals (rig.requests.silentMs(), 0.0);
+
+        beginTest ("Slow but steady frames are not a hang, and a lost context owes nothing");
+
+        for (int i = 0; i < 100; ++i) // every frame finishes after the next change was made
+        {
+            rig.requests.pictureChanged();
+            const auto slow = rig.requests.beginFrame();
+            rig.now += 100.0;
+            rig.requests.pictureChanged();
+            rig.requests.endFrame (slow);
+            expect (rig.requests.silentMs() <= 100.0);
+        }
+
+        rig.requests.contextGone(); // the surface was hidden: JUCE took the context away
+        rig.now += 60000.0;
+        rig.requests.setDrawable (true); // shown again: JUCE made a new one
+        expectEquals (rig.requests.silentMs(), 0.0);
+    }
+
+    // Stands in for the picture of a component and counts what asks for all of it to be drawn.
+    struct RepaintCounter final : juce::CachedComponentImage
+    {
+        explicit RepaintCounter (int& c)
+            : count (c)
+        {
+        }
+        void paint (juce::Graphics&) override {}
+        bool invalidateAll() override
+        {
+            ++count;
+            return false;
+        }
+        bool invalidate (const juce::Rectangle<int>&) override { return false; }
+        void releaseResources() override {}
+
+        int& count;
+    };
+
+    void testRepaintOnChange()
+    {
+        beginTest ("The CPU tier paints when the artwork or the effects change, once, and not in between");
+
+        VisualHost cpu (RenderOverrides::parse ("no-opengl"));
+        cpu.setSize (100, 100);
+        cpu.setVisible (true);
+        cpu.start();
+        expect (cpu.tier() == RenderTier::cpu);
+        int frames = 0;
+        cpu.setCachedComponentImage (new RepaintCounter (frames));
+
+        auto framesAfter = [&]
+        {
+            const auto before = frames;
+            for (int i = 0; i < 10; ++i)
+                cpu.tick();
+            return frames - before;
+        };
+
+        framesAfter();
+        expectEquals (framesAfter(), 0);
+        EffectParams effects;
+        effects.scale = 1.04f;
+        cpu.setEffects (effects);
+        expectEquals (framesAfter(), 1);
+        cpu.setEffects (effects);
+        expectEquals (framesAfter(), 0);
+        cpu.setArtwork (makeSquareArt());
+        expectEquals (framesAfter(), 1);
+        cpu.setStaticMode (true); // the Original
+        expectEquals (framesAfter(), 1);
+        effects.scale = 1.02f;
+        cpu.setEffects (effects); // not shown in static mode
+        expectEquals (framesAfter(), 0);
+        cpu.setStaticMode (false);
+        expectEquals (framesAfter(), 1);
     }
 
     void testCpuDrawing()
@@ -511,10 +748,33 @@ private:
         bool armed = false;
     };
 
+    // The middle pixel of what the window shows now (the front buffer), not of a frame drawn for the test.
+    static juce::Colour displayedCentre (VisualHost& host)
+    {
+        juce::Colour colour;
+
+        if (auto* context = juce::OpenGLContext::getContextAttachedTo (*host.getChildComponent (0)))
+            context->executeOnGLThread (
+                [&colour] (juce::OpenGLContext&)
+                {
+                    using namespace juce::gl;
+                    GLint viewport[4] = {};
+                    juce::uint8 rgba[4] = {};
+                    glGetIntegerv (GL_VIEWPORT, viewport);
+                    glReadBuffer (GL_FRONT);
+                    glReadPixels (viewport[2] / 2, viewport[3] / 2, 1, 1, GL_RGBA, GL_UNSIGNED_BYTE, rgba);
+                    glReadBuffer (GL_BACK);
+                    colour = juce::Colour (rgba[0], rgba[1], rgba[2]);
+                },
+                true);
+
+        return colour;
+    }
+
     void testOptInGl()
     {
-        beginTest (
-            "Real OpenGL: about 60 fps, no spinning, and a hung driver never freezes the message thread (opt-in)");
+        beginTest ("Real OpenGL: frames on change only, no spinning, and a hung driver never freezes the message "
+                   "thread (opt-in)");
 
         if (juce::SystemStats::getEnvironmentVariable ("SNDS_RENDER_GL_TESTS", {}) != "1")
         {
@@ -537,9 +797,22 @@ private:
 
         {
             auto host = makeHost ("");
-            expect (Pump::until ([&] { return host->status().frames > 5; }, 8000));
+            expect (Pump::until ([&] { return host->status().ready && host->status().frames > 0; }, 8000));
+
+            // Effects that change far more often than 60 times a second are drawn at the paced rate.
+            auto move = [&] (double ms)
+            {
+                const auto until = juce::Time::getMillisecondCounterHiRes() + ms;
+                while (juce::Time::getMillisecondCounterHiRes() < until)
+                {
+                    EffectParams effects;
+                    effects.glow = juce::Random::getSystemRandom().nextFloat();
+                    host->setEffects (effects);
+                    Pump::run (1);
+                }
+            };
             const auto first = host->status().frames;
-            Pump::run (2000);
+            move (2000.0);
             const auto second = host->status();
             const auto fps = static_cast<double> (second.frames - first) / 2.0;
             logMessage ("gl frame rate over 2 s: " + juce::String (fps, 1) + " fps, average frame "
@@ -550,13 +823,83 @@ private:
             expect (fps >= 25.0 && fps <= 80.0, "fps " + juce::String (fps));
             expect (second.averageFrameMs >= 12.0); // paced, not free-running
             expect (second.msSinceHeartbeat >= 0.0 && second.msSinceHeartbeat < 200.0);
+
+            // A still picture: the heartbeat only, no frame rate to report, and nothing looks hung.
+            Pump::run (700);
+            const auto still = host->status().frames;
+            Pump::run (3000);
+            const auto beats = static_cast<int> (host->status().frames - still);
+            logMessage ("still picture: " + juce::String (beats) + " frames in 3 s");
+            expect (beats >= 4 && beats <= 7, "frames " + juce::String (beats));
+            expectEquals (host->status().averageFrameMs, 0.0);
+            expect (host->status().msSinceHeartbeat < 200.0);
+
+            // Each thing that changes the picture shows at once. The window is read once and only after the
+            // wait, because the reading itself makes JUCE draw a frame.
+            auto shows = [&] (juce::Colour expected, const char* what, int withinMs = 100)
+            {
+                Pump::run (withinMs);
+                const auto seen = displayedCentre (*host);
+                expect (std::abs (seen.getRed() - expected.getRed()) < 4
+                            && std::abs (seen.getGreen() - expected.getGreen()) < 4
+                            && std::abs (seen.getBlue() - expected.getBlue()) < 4,
+                        juce::String (what) + " shows " + seen.toString());
+            };
+            auto solid = [] (juce::Colour colour)
+            {
+                ArtworkInput art;
+                art.image = juce::Image (juce::Image::ARGB, 64, 64, true);
+                juce::Graphics (art.image).fillAll (colour);
+                return art;
+            };
+
+            host->setEffects ({});
+            host->setArtwork (solid (juce::Colour (0xff204080)));
+            shows (juce::Colour (0xff204080), "new artwork");
+
+            EffectParams dimmed;
+            dimmed.brightness = 0.5f;
+            host->setEffects (dimmed);
+            shows (juce::Colour (0xff102040), "an effect");
+            host->setStaticMode (true);
+            shows (juce::Colour (0xff204080), "the Original");
+            host->setStaticMode (false);
+            shows (juce::Colour (0xff102040), "back to the mix");
+
+            for (int i = 0; i < 5; ++i)
+            {
+                const auto before = host->status().frames;
+                host->setSize (300 + 10 * i, 280);
+                Pump::run (60);
+                expect (host->status().frames > before, "a new size");
+            }
+
+            for (int i = 0; i < 5; ++i) // too soon and too often for the heartbeat to be what drew it
+            {
+                host->setOccluded (true);
+                Pump::run (50);
+                const auto before = host->status().frames;
+                host->setOccluded (false);
+                Pump::run (60);
+                expect (host->status().frames > before, "uncovered");
+            }
+
+            host->getPeer()->setMinimised (true);
+            Pump::run (400);
+            const auto minimised = host->status().frames;
+            move (1000.0);
+            expectEquals (static_cast<int> (host->status().frames - minimised), 0);
+            host->setEffects ({});
+            host->getPeer()->setMinimised (false);
+            shows (juce::Colour (0xff204080), "restored", 300);
+            expect (host->tier() == RenderTier::gl && host->events().empty());
             host->stop();
         }
 
         {
             // The render thread blocks for 3.5 s after 1.5 s of rendering.
             auto host = makeHost ("gl-hang=3500");
-            expect (Pump::until ([&] { return host->status().frames > 5; }, 8000));
+            expect (Pump::until ([&] { return host->status().frames > 0; }, 8000));
             GapWatcher watcher;
             watcher.armed = true;
 
