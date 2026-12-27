@@ -172,7 +172,7 @@ struct PlaybackEngine::Session
 
     /** Audio thread: an original added mid-song, or one that fell behind, takes part once it holds safe
         read-ahead from the stems' frame on, into the next lap if the song loops. It is then read in lockstep
-        with them. */
+        with them. Failed reads do not count, or stems that stand in for it would give way to silence. */
     void joinOriginal() noexcept
     {
         if (originalJoined)
@@ -181,12 +181,20 @@ struct PlaybackEngine::Session
         const auto needed = looping.load (std::memory_order_relaxed) ? safeFrames : std::max (1, safeReadAhead());
 
         if (auto* stream = original.load (std::memory_order_acquire))
-            originalJoined = stream->catchUp (generation, pushedReal) && stream->available (generation) >= needed;
+            originalJoined = stream->catchUp (generation, pushedReal) && stream->available (generation) >= needed
+                          && isWorthHearing (*stream);
     }
 
     /** The original sounds, alone or in the crossfade (or will, when starting from silence). Only then
         does anything wait for it. */
     bool hearsOriginal() const noexcept { return abIndex > 0; }
+
+    /** Audio thread: an original that is heard plays on through reads that fail, as silence, so that a bad spot
+        in the file cannot stop the song. One that is not heard has to have been read. */
+    bool isWorthHearing (const PrefetchStream& stream) const noexcept
+    {
+        return hearsOriginal() || ! stream.holdsFailedReads (generation);
+    }
 
     /** Audio thread: the original was chosen, but the stem mix sounds until it has caught up. */
     bool stemsStandIn() const noexcept
@@ -202,12 +210,14 @@ struct PlaybackEngine::Session
     }
 
     /** Audio thread: whether the stems may go on, given what the original holds. An original that is
-        not heard never holds them up: if it is short it leaves the lockstep, to rejoin later. */
+        not heard never holds them up: if it is short, or could not be read, it leaves the lockstep, to rejoin
+        later. */
     bool originalAllows (int frames) noexcept
     {
         joinOriginal();
 
-        if (originalJoined && original.load (std::memory_order_relaxed)->available (generation) >= frames)
+        if (auto* stream = original.load (std::memory_order_relaxed);
+            originalJoined && stream->available (generation) >= frames && isWorthHearing (*stream))
         {
             standingIn = false;
             return true;

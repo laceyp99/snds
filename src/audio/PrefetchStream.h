@@ -65,6 +65,9 @@ public:
         up costs no reading of what was missed. Returns false if it cannot be moved there. */
     bool catchUp (std::uint32_t generation, std::int64_t count) noexcept;
 
+    /** True if some of the frames available() counted are silence in place of what could not be read. */
+    bool holdsFailedReads (std::uint32_t generation) const noexcept;
+
     //==============================================================================
     // Any thread.
 
@@ -115,6 +118,7 @@ private:
     // Written by the producer, read by the consumer.
     std::atomic<std::uint64_t> published { 0 };     // frames written in the current generation
     std::atomic<std::int64_t> publishedStart { 0 }; // song frame of count 0 of that generation
+    std::atomic<std::uint64_t> failed { 0 };        // where the last read that failed ended, counted likewise
     // Written by the consumer, read by the producer.
     std::atomic<std::uint64_t> consumed { 0 }; // frames consumed in the consumer's generation
 

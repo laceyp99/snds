@@ -15,6 +15,9 @@
 #include <utility>
 #include <vector>
 
+#define NOMINMAX
+#include <windows.h>
+
 namespace snds
 {
 namespace
@@ -476,6 +479,39 @@ PlaybackSources markerSourcesWithOriginal (std::int64_t frames, float originalSc
     return sources;
 }
 
+/** Makes reads of part of a real file fail, as Windows fails a read of what another handle has locked. */
+class UnreadablePart
+{
+public:
+    explicit UnreadablePart (const juce::File& file)
+        : handle (CreateFileW (file.getFullPathName().toWideCharPointer(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr,
+                               OPEN_EXISTING,
+                               0,
+                               nullptr))
+    {
+    }
+
+    ~UnreadablePart() { CloseHandle (handle); }
+
+    bool begin (juce::int64 firstByte, juce::int64 bytes)
+    {
+        place = {};
+        place.Offset = static_cast<DWORD> (firstByte);
+        size = static_cast<DWORD> (bytes);
+        return LockFileEx (handle, LOCKFILE_EXCLUSIVE_LOCK | LOCKFILE_FAIL_IMMEDIATELY, 0, size, 0, &place) != 0;
+    }
+
+    bool end() { return UnlockFileEx (handle, 0, size, 0, &place) != 0; }
+
+private:
+    const HANDLE handle;
+    OVERLAPPED place {};
+    DWORD size = 0;
+};
+
 /** Holds back every read until opened, like an original on storage that has stopped answering. */
 struct GatedSource final : FrameSource
 {
@@ -563,6 +599,8 @@ public:
         testJoiningNearTheLoopSeam();
         testStallWhileHeard();
         testUnloadDuringStall();
+        testFailedReads();
+        testUnreadableFiles();
         testShareDrops();
     }
 
@@ -1400,7 +1438,8 @@ private:
             while (*share == Share::hanging)
                 juce::Thread::sleep (1);
 
-            const auto scale = *share == Share::failing ? 0.0f : 0.5f;
+            const bool inSpot = badSpot >= startFrame && badSpot < startFrame + numFrames;
+            const auto scale = *share == Share::failing || inSpot ? 0.0f : 0.5f;
 
             for (int c = 0; c < 2; ++c)
                 for (int i = 0; i < numFrames; ++i)
@@ -1411,7 +1450,260 @@ private:
 
         const std::int64_t length;
         const std::shared_ptr<std::atomic<Share>> share;
+        std::int64_t badSpot = -1; // a read of this frame always fails
     };
+
+    /** A song whose original (half as loud) is on a share. Blocks of 512, 0.4 s of read-ahead. */
+    struct OnShare
+    {
+        explicit OnShare (std::int64_t badSpot = -1)
+            : engine (config())
+        {
+            engine.prepare (44100.0, 512);
+            auto sources = makeMarkerSources (rate, rate * 60);
+            auto original = std::make_unique<SharedSource> (rate * 60, share);
+            original->badSpot = badSpot;
+            sources.original = std::move (original);
+            engine.load (std::move (sources));
+            engine.play();
+        }
+
+        ~OnShare() { *share = Share::up; }
+
+        static PlaybackConfig config()
+        {
+            PlaybackConfig config;
+            config.ioChunkFrames = 1024;
+            config.readAheadSeconds = 0.4;
+            config.safeReadAheadSeconds = 0.1;
+            return config;
+        }
+
+        /** Waits for all reads, which fail at once or arrive. */
+        void run (int blocks)
+        {
+            const auto more = renderOffline (engine, blocks * 512, 512);
+            all.left.insert (all.left.end(), more.left.begin(), more.left.end());
+        }
+
+        /** How many frames of [from, to) are `scale` times the right song frame. */
+        std::int64_t count (float scale, std::int64_t from, std::int64_t to) const
+        {
+            std::int64_t frames = 0;
+
+            for (auto i = from; i < to; ++i)
+                frames += all.left[static_cast<size_t> (i)] == scale * expectedUnitySum (i, 0) ? 1 : 0;
+
+            return frames;
+        }
+
+        const std::shared_ptr<std::atomic<Share>> share = std::make_shared<std::atomic<Share>> (Share::up);
+        PlaybackEngine engine;
+        Rendered all;
+    };
+
+    void testFailedReads()
+    {
+        beginTest ("OriginalAB: an original that is not heard never joins on frames that could not be read");
+
+        for (const bool chosenBefore : { false, true })
+        {
+            OnShare song;
+            song.run (20);
+
+            if (chosenBefore) // while it hangs, as a share does before it gives errors
+            {
+                *song.share = Share::hanging;
+                append (song.all, song.engine, 60);
+                song.engine.setOriginalSelected (true);
+                append (song.all, song.engine, 20);
+                expect (song.engine.isStemMixStandingIn());
+            }
+
+            *song.share = Share::failing;
+            song.run (60);
+            song.engine.setOriginalSelected (true);
+            song.run (400);
+            const auto recovered = static_cast<std::int64_t> (song.all.left.size());
+            expectEquals (static_cast<juce::int64> (song.count (1.0f, ramp, recovered)),
+                          static_cast<juce::int64> (recovered - ramp),
+                          "the stems play on");
+            expect (song.engine.isStemMixStandingIn(), "and the engine says so");
+
+            *song.share = Share::up;
+            song.run (60);
+            const auto joined = static_cast<std::int64_t> (song.all.left.size());
+            song.run (60);
+            expectEquals (static_cast<juce::int64> (song.count (0.5f, joined, joined + 60 * 512)),
+                          static_cast<juce::int64> (60 * 512),
+                          "then the original, on the right frame");
+            expect (! song.engine.isStemMixStandingIn());
+            expectEquals (song.engine.getUnderrunCount(), 0);
+        }
+
+        beginTest ("OriginalAB: one unreadable spot keeps an original that is not heard out only until it is past");
+        {
+            constexpr std::int64_t spot = 40000;
+            OnShare song (spot);
+            song.run (static_cast<int> (spot / 512) - 20); // the spot has been read ahead
+            song.engine.setOriginalSelected (true);
+            song.run (10);
+            expect (song.engine.isStemMixStandingIn());
+            song.run (30);
+            expect (! song.engine.isStemMixStandingIn());
+            expectEquals (static_cast<juce::int64> (song.count (1.0f, ramp, spot)),
+                          static_cast<juce::int64> (spot - ramp),
+                          "the stems play up to the spot");
+            expectEquals (static_cast<juce::int64> (song.count (0.0f, ramp, spot + 5000)), (juce::int64) 0, "no gap");
+            const auto from = static_cast<std::int64_t> (song.all.left.size());
+            song.run (20);
+            expectEquals (static_cast<juce::int64> (song.count (0.5f, from, from + 20 * 512)), (juce::int64) 20 * 512);
+        }
+
+        beginTest ("OriginalAB: an original that is heard is silent where it could not be read, and goes on");
+        {
+            constexpr std::int64_t spot = 40000;
+            OnShare song (spot);
+            song.engine.setOriginalSelected (true);
+            song.run (100);
+            const auto chunk = spot / 1024 * 1024;
+            expectEquals (static_cast<juce::int64> (song.count (0.5f, 5000, chunk)),
+                          static_cast<juce::int64> (chunk - 5000));
+            expect (std::all_of (song.all.left.begin() + chunk,
+                                 song.all.left.begin() + chunk + 1024,
+                                 [] (float v) { return v == 0.0f; }));
+            expectEquals (static_cast<juce::int64> (song.count (0.5f, chunk + 1024, 100 * 512)),
+                          static_cast<juce::int64> (100 * 512 - chunk - 1024));
+
+            *song.share = Share::failing;
+            song.run (300);
+            expect (song.all.left.back() == 0.0f && ! song.engine.isStemMixStandingIn());
+            *song.share = Share::up;
+            song.run (60);
+            const auto from = static_cast<std::int64_t> (song.all.left.size());
+            song.run (20);
+            expectEquals (static_cast<juce::int64> (song.count (0.5f, from, from + 20 * 512)), (juce::int64) 20 * 512);
+            expectEquals (song.engine.getUnderrunCount(), 0);
+        }
+    }
+
+    void testUnreadableFiles()
+    {
+        constexpr int chunk = 1024;
+        const auto testdata = juce::File (SNDS_TESTDATA_DIR);
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+        ScopedTempDirectory temp;
+
+        for (const juce::String container : { "wav", "mp3" })
+        {
+            beginTest ("OriginalAB: " + container + " data that cannot be read is a failed read, not silence");
+            const auto file = temp.child ("original." + container);
+            expect (testdata.getChildFile ("asking42much-excerpt." + container).copyFileTo (file));
+            juce::String error;
+            auto stem = openFrameSource (testdata.getChildFile ("asking42much-excerpt.wav"), formats, error);
+            expect (stem != nullptr, error);
+
+            if (stem == nullptr)
+                return;
+
+            const auto frames = stem->getLengthInFrames();
+            const auto silence = [] (std::int64_t, int) { return 0.0f; };
+            SyntheticSource silent (rate, frames, silence);
+            auto plan =
+                planOriginal (file, container, formats, frames, rate, { stem.get(), &silent, &silent, &silent });
+            expect (plan.usable, plan.reason);
+
+            if (! plan.usable)
+                return;
+
+            const auto chunks = static_cast<int> (frames / chunk);
+            std::vector<float> left (chunk), right (chunk);
+            float* channels[2] = { left.data(), right.data() };
+            std::vector<std::vector<float>> whole;
+            bool ok = true;
+
+            for (int i = 0; i <= chunks; ++i)
+            {
+                ok = plan.source->read (static_cast<std::int64_t> (i) * chunk, channels, chunk) && ok;
+                whole.push_back (left);
+            }
+
+            expect (ok, "a healthy file has no failed reads, up to and past its end");
+
+            int failed = 0;
+            juce::String wrong;
+            bool startsUp = true; // an MP3 decoder does, for a moment, wherever it begins
+
+            // Reads one chunk: either exactly what the healthy file gives, or a failure.
+            const auto readChunk = [&] (int i)
+            {
+                const bool read = plan.source->read (static_cast<std::int64_t> (i) * chunk, channels, chunk);
+                failed += read ? 0 : 1;
+
+                if (read && left != whole[static_cast<size_t> (i)] && ! (startsUp && container == "mp3"))
+                    wrong << i << " is not what the file holds, ";
+
+                startsUp = ! read;
+                return read;
+            };
+
+            UnreadablePart part (file);
+
+            for (int i = 0; i <= chunks; ++i)
+            {
+                if (i == 100)
+                    expect (part.begin (0, file.getSize()));
+
+                if (i == 200)
+                    expect (part.end());
+
+                if (! readChunk (i) && i >= 200)
+                    wrong << i << " still fails, ";
+            }
+
+            expect (failed > 60, juce::String (failed) + " failed reads");
+
+            // A bad spot, for good, in a file that was not read before: JUCE's MP3 decoder does not know its frames.
+            const auto open = [file]
+            {
+                juce::AudioFormatManager basicFormats;
+                basicFormats.registerBasicFormats();
+                return openCheckedReader (file, basicFormats);
+            };
+            plan.source = std::make_unique<ReaderFrameSource> (open(), plan.leadingSkip, frames, open);
+            failed = 0;
+            startsUp = true;
+            bool recovered = false;
+            expect (part.begin (file.getSize() / 2, 4096));
+
+            for (int i = 0; i <= chunks; ++i)
+                recovered = readChunk (i);
+
+            // That decoder does not find its way after a gap. It must not say it did.
+            expect (container == "wav" ? recovered && failed > 0 && failed < 5 : failed > 0,
+                    juce::String (failed) + " failed reads");
+            startsUp = true;
+
+            for (int i = 20; i < 40; ++i)
+                if (! readChunk (i))
+                    wrong << i << " fails after seeking back, ";
+
+            expect (part.end());
+            expect (wrong.isEmpty(), wrong);
+            logMessage (container + ": " + juce::String (failed) + " failed reads around 4 kB that cannot be read");
+        }
+
+        beginTest ("OriginalAB: an original that cannot be read while it is checked is not blamed on the stems");
+        auto stems = makeMarkerSources (rate, rate);
+        SharedSource away (rate, std::make_shared<std::atomic<Share>> (Share::failing));
+        const auto measured = measureAlignment (
+            away,
+            { stems.stems[0].get(), stems.stems[1].get(), stems.stems[2].get(), stems.stems[3].get() },
+            rate,
+            rate);
+        expect (measured.readFailed && ! measured.measurable);
+    }
 
     void testShareDrops()
     {
@@ -1444,7 +1736,7 @@ private:
         juce::Random random (41);
         juce::String problem;
         int stoodIn = 0, silenced = 0, waited = 0;
-        bool mayHoldFailures = false;
+        bool mayBeUnread = false; // the original may be heard as silence: failed reads
         std::vector<float> scratch (block);
         float* scratchChannels[2] = { scratch.data(), scratch.data() };
 
@@ -1480,6 +1772,7 @@ private:
                     if (engine.isStemMixStandingIn())
                     {
                         ++stoodIn;
+                        mayBeUnread = false; // the stems never give way to silence
                         blendLeft = 1323 + 2 * block;
                     }
 
@@ -1488,7 +1781,7 @@ private:
                         const auto sample = left[static_cast<size_t> (k)];
                         const auto stems = expectedUnitySum (from + k, 0);
                         const auto exact = wantsOriginal ? 0.5f * stems : stems;
-                        const bool mayBeSilent = rampLeft > 0 || (mayHoldFailures && (wantsOriginal || blendLeft > 0));
+                        const bool mayBeSilent = rampLeft > 0 || (mayBeUnread && (wantsOriginal || blendLeft > 0));
                         const auto lowest = mayBeSilent ? 0.0f : blendLeft > 0 ? 0.5f * stems : exact;
                         const auto highest = blendLeft > 0 ? stems : exact;
 
@@ -1515,7 +1808,7 @@ private:
                 }
             };
 
-            mayHoldFailures = false;
+            mayBeUnread = false;
             engine.setOriginalSelected (wantsOriginal);
             engine.pause();
             engine.process (scratchChannels, 2, block);
@@ -1525,15 +1818,27 @@ private:
             run (random.nextInt (40));
 
             *share = random.nextBool() ? Share::hanging : Share::failing;
-            mayHoldFailures = *share == Share::failing; // failed reads sound as silence
-            run (random.nextInt (120));
+            mayBeUnread = *share == Share::failing;
+            const int outage = random.nextInt (120);
+            run (outage);
 
             if (random.nextInt (3) == 0)
             {
                 wantsOriginal = ! wantsOriginal; // the listener tries the other one
+
+                if (wantsOriginal && outage > 40)
+                    mayBeUnread = false; // all that was read ahead is used up, so the stems have to stand in
+
                 engine.setOriginalSelected (wantsOriginal);
                 blendLeft = 1323 + 2 * block;
                 run (random.nextInt (40));
+            }
+
+            if (*share == Share::hanging && random.nextBool()) // storage that hung gives up
+            {
+                mayBeUnread = ! engine.isStemMixStandingIn();
+                *share = Share::failing;
+                run (random.nextInt (80));
             }
 
             if (round % 8 == 7)
@@ -1545,7 +1850,7 @@ private:
             // What failed to be read may still be in the 0.4 s of read-ahead. After that every sample is right.
             *share = Share::up;
             run (40);
-            mayHoldFailures = false;
+            mayBeUnread = false;
             blendLeft = 0;
             run (10);
 

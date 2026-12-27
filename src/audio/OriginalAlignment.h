@@ -16,6 +16,7 @@ namespace snds::audio
 struct AlignmentMeasurement
 {
     bool measurable = false;  // false if the chosen window was too quiet to correlate
+    bool readFailed = false;  // the original could not be read there, so nothing was measured
     int lagFrames = 0;        // original[n + lag] matches stems[n]; 0 means aligned
     double correlation = 0.0; // normalised, -1..1, at that lag
     std::int64_t windowStart = 0;

@@ -203,6 +203,16 @@ than playback that can last. Stems that stand in go on doing so through a seek, 
 device. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
 flash of the stems, and an original that stalls while it is heard is an underrun like any other.
 
+Failed reads are kept apart from silence. The stream marks where the last read that failed ends, and an
+original that is not heard stays out until the stems are past that point. So stems that stand in play on while
+storage gives errors, and one unreadable spot keeps the original out only until it is past. An original that is
+heard is silent where it could not be read and goes on, so a bad spot cannot stop the song. JUCE's readers
+report success for missing data, so the original is opened through a `CheckedInputStream` that notices short
+reads. After a failed read the file is opened again. Retries are paced by playback: one per chunk that was
+played (about ten a second), and none while paused once the ring is full. JUCE's MP3 decoder does not find a
+frame after a gap: if a spot in an MP3 stays unreadable, what follows counts as failed too, unless the decoder
+had been past it before. Before the spot it plays as ever.
+
 The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
 step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
 

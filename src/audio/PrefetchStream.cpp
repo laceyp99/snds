@@ -91,12 +91,17 @@ bool PrefetchStream::produce()
     const auto count = static_cast<int> (std::min<std::int64_t> ({ chunkFrames, free, remaining }));
     float* destinations[2] = { scratch[0].data(), scratch[1].data() };
 
-    if (! source->read (sourceFrame, destinations, count))
+    const bool ok = source->read (sourceFrame, destinations, count);
+
+    if (! ok)
         readFailures.fetch_add (1, std::memory_order_relaxed);
 
     // A slow read may have been overtaken by a seek: drop the chunk, the next call restarts.
     if (seekTarget.load().generation != producerGeneration)
         return true;
+
+    if (! ok) // before `published`: whoever sees these frames sees that they are not the source's
+        failed.store (pack ({ producerGeneration, producerHead + count }), std::memory_order_relaxed);
 
     const auto slot = static_cast<int> (producerHead % ringFrames);
     const auto firstPart = std::min (count, ringFrames - slot);
@@ -172,6 +177,12 @@ bool PrefetchStream::catchUp (std::uint32_t generation, std::int64_t count) noex
     }
 
     return consumerTail == count;
+}
+
+bool PrefetchStream::holdsFailedReads (std::uint32_t generation) const noexcept
+{
+    const auto end = unpack (failed.load (std::memory_order_relaxed));
+    return end.generation == generation && end.count > consumerTail;
 }
 
 int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept

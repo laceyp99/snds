@@ -25,6 +25,7 @@ constexpr int chunk = 256;          // PlaybackConfig::chunkFrames
 constexpr int seam = 221;           // the 5 ms dip at each side of the loop seam
 constexpr int fade = 1323;          // the 30 ms Original / Stem Mix crossfade
 constexpr int safeReadAhead = 4410; // smallConfig()
+constexpr int readAhead = 17640;    // likewise
 
 /** What reaches a device that runs at the song's rate (the song's own samples) or faster (converted). The
     reference converter is computed in double precision straight from the filter's definition in Resampler.cpp:
@@ -94,6 +95,7 @@ struct Storage
 {
     std::atomic<bool> stalled { false };
     std::atomic<bool> slow { false };
+    std::atomic<bool> failing { false };
 };
 
 struct StoredSource final : FrameSource
@@ -115,7 +117,9 @@ struct StoredSource final : FrameSource
         while (storage->stalled)
             juce::Thread::sleep (1);
 
-        return signal.read (startFrame, destination, numFrames);
+        const bool failing = storage->failing;
+        signal.read (failing ? -numFrames : startFrame, destination, numFrames); // zeros before the start
+        return ! failing;
     }
 
     const std::shared_ptr<Storage> storage;
@@ -144,6 +148,7 @@ struct Conditions
     bool originalWanted = false;
     bool stemsArrived = true;
     bool originalArrived = true;
+    bool originalReadable = true; // and none of it is silence in place of what could not be read
     const Output* output = nullptr;
 };
 
@@ -208,7 +213,7 @@ struct Model
         playing = true;
     }
 
-    void takeChunk (const Conditions& now, bool withOriginal)
+    void takeChunk (const Conditions& now, bool withOriginal, bool failed = false)
     {
         const auto count = static_cast<int> (std::min<std::int64_t> (chunk, now.length - next));
 
@@ -220,7 +225,7 @@ struct Model
             if (withOriginal)
             {
                 blend += now.originalWanted ? (blend < fade ? 1 : 0) : (blend > 0 ? -1 : 0);
-                const auto inside = song < now.originalLength;
+                const auto inside = song < now.originalLength && ! failed;
                 const auto weight =
                     static_cast<float> (0.5 - 0.5 * std::cos (juce::MathConstants<double>::pi * blend / fade));
                 frame.left += weight * ((inside ? originalMarker (song, 0) : 0.0f) - frame.left);
@@ -372,7 +377,8 @@ public:
 
     // How often each situation really came up.
     float largestError = 0.0f;
-    std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0, startsStandingIn = 0;
+    std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0, startsStandingIn = 0,
+                 chunksFailed = 0;
 
 private:
     struct Branch
@@ -522,12 +528,20 @@ private:
 
             const bool originalInvolved = originalHeard || now.originalWanted;
 
-            if (! originalHeard && now.originalWanted && ! now.originalArrived)
+            if (! originalHeard && now.originalWanted && ! (now.originalArrived && now.originalReadable))
             {
-                auto held = state; // chosen, but still behind: the stem mix goes on
+                auto held = state; // chosen, but still behind or unreadable: the stem mix goes on
                 held.takeChunk (now, false);
                 open.push_back ({ std::move (held), produced });
                 ++mixKept;
+            }
+
+            if (originalHeard && ! now.originalReadable)
+            {
+                auto silent = state; // only what is heard already may turn out to be silence
+                silent.takeChunk (now, true, true);
+                open.push_back ({ std::move (silent), produced });
+                ++chunksFailed;
             }
 
             state.takeChunk (now, originalInvolved);
@@ -548,8 +562,9 @@ public:
 
     void runTest() override
     {
-        beginTest ("EngineModel: under random control, stalls and slow reads, at 44.1, 48 and 96 kHz, every sample "
-                   "and position is one a correct engine could give");
+        beginTest (
+            "EngineModel: under random control, stalls, failing and slow reads, at 44.1, 48 and 96 kHz, every sample "
+            "and position is one a correct engine could give");
 
         // SNDS_MODEL_SEEDS=<first>-<last> runs other seeds, for example to repeat one that failed.
         const auto chosen = juce::SystemStats::getEnvironmentVariable ("SNDS_MODEL_SEEDS", {});
@@ -568,11 +583,12 @@ public:
         logMessage (juce::String (last - first + 1) + " seeds: " + juce::String (sounding / rate) + " s of sound, "
                     + juce::String (blended) + " crossfaded frames, " + juce::String (waits) + " waiting blocks, "
                     + juce::String (kept) + " chunks of stem mix while the original was behind, "
-                    + juce::String (stoodIn) + " starts with the stems still standing in, " + juce::String (underruns)
+                    + juce::String (stoodIn) + " starts with the stems still standing in, " + juce::String (unread)
+                    + " chunks heard that may be failed reads, " + juce::String (underruns)
                     + " underruns; largest difference " + juce::String (largestError * 1.0e6f, 1) + "e-6");
 
         if (chosen.isEmpty())
-            expect (blended > 0 && waits > 0 && kept > 0 && stoodIn > 0 && underruns > 0,
+            expect (blended > 0 && waits > 0 && kept > 0 && stoodIn > 0 && unread > 0 && underruns > 0,
                     "the run covered what it is for");
 
         testRacingCallback();
@@ -640,7 +656,7 @@ private:
 
         while (juce::Time::getMillisecondCounterHiRes() < deadline)
         {
-            switch (random.nextInt (12))
+            switch (random.nextInt (13))
             {
                 case 0:
                 case 1:
@@ -670,6 +686,10 @@ private:
                 case 9:
                     engine.deviceStopped();
                     engine.prepare (rate, 512);
+                    break;
+                case 10:
+                    if (! originals.empty())
+                        originals.back()->failing = random.nextBool();
                     break;
                 default:
                     engine.play();
@@ -776,6 +796,8 @@ private:
         juce::String problem;
         bool waitForOriginal = false;
         bool originalCurrent = false;
+        bool originalJoinable = false;
+        std::int64_t playedSinceFailure = readAhead + chunk; // all read-ahead of the time of failures is gone
 
         const auto note = [&] (const juce::String& what) { history = (history + " " + what).getLastCharacters (400); };
 
@@ -791,21 +813,26 @@ private:
                     problem = "the stems stopped being read";
 
                 const bool wait = waitForOriginal && ! stems->stalled && ! original->stalled;
-                const bool readAhead = arrives (engine, needed, true, wait);
+                const bool arrived = arrives (engine, needed, true, wait);
 
-                if (! readAhead && wait)
+                if (! arrived && wait)
                     problem = "the original stopped being read";
 
                 // An original that was behind is moved up to the playhead by a block, so only read-ahead that
                 // is still there after one is known to be of the right frames.
-                now.originalArrived = readAhead && originalCurrent;
-                originalCurrent = readAhead
-                               && (originalCurrent
-                                   || (numFrames >= toDevice (2 * chunk) && now.stemsArrived && engine.isPlaying()));
+                const bool catchesUp = numFrames >= toDevice (2 * chunk) && now.stemsArrived && engine.isPlaying();
+                now.originalArrived = arrived && originalCurrent;
+                originalCurrent = arrived && (originalCurrent || catchesUp);
+                const bool readable = ! original->failing && playedSinceFailure >= readAhead + chunk;
+                now.originalReadable = readable && originalJoinable;
+                originalJoinable = readable && arrived && (originalJoinable || catchesUp);
 
                 const auto before = engine.getPositionFrames();
                 float* channels[2] = { left.data(), right.data() };
                 engine.process (channels, 2, numFrames);
+
+                if (const auto after = engine.getPositionFrames(); after > before)
+                    playedSinceFailure += after - before;
 
                 if (problem.isEmpty() && ! oracle.explains (left, right, numFrames, now, engine))
                     problem = "a block of " + juce::String (numFrames) + " after position " + juce::String (before)
@@ -819,7 +846,7 @@ private:
 
         for (int step = 0; step < 150 && problem.isEmpty(); ++step)
         {
-            switch (random.nextInt (22))
+            switch (random.nextInt (24))
             {
                 case 0:
                 case 1:
@@ -878,6 +905,12 @@ private:
                     original->stalled = false;
                     waitForOriginal = random.nextBool();
                     break;
+                case 21:
+                case 22:
+                    original->failing = ! original->failing;
+                    playedSinceFailure = 0;
+                    note (original->failing ? "original-fails" : "original-reads");
+                    break;
                 case 15:
                     original->slow = random.nextBool();
                     note (original->slow ? "original-slow" : "original-fast");
@@ -935,7 +968,7 @@ private:
         }
 
         // Whatever happened: with the storage well again, the chosen mix plays from the start.
-        stems->stalled = original->stalled = false;
+        stems->stalled = original->stalled = original->failing = false;
         stems->slow = original->slow = false;
         waitForOriginal = true;
         engine.stop();
@@ -959,13 +992,14 @@ private:
         waits += oracle.blocksWaiting;
         kept += oracle.mixKept;
         stoodIn += oracle.startsStandingIn;
+        unread += oracle.chunksFailed;
         underruns += engine.getUnderrunCount();
         return problem.isEmpty() ? problem : problem + "; last:" + history;
     }
 
     const std::array<Output, 3> outputs { Output (rate), Output (48000), Output (96000) }; // taken in turn
     float largestError = 0.0f;
-    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, underruns = 0;
+    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, unread = 0, underruns = 0;
 };
 
 EngineModelTests engineModelTests;

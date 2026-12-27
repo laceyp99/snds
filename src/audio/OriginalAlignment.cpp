@@ -92,9 +92,9 @@ AlignmentMeasurement measureAlignment (FrameSource& original,
 
     std::vector<float> reference, candidate;
     readMono (stemList, result.windowStart, window, reference);
-    readMono ({ &original }, result.windowStart - lagRange, window + 2 * lagRange, candidate);
+    result.readFailed = ! readMono ({ &original }, result.windowStart - lagRange, window + 2 * lagRange, candidate);
 
-    if (isCancelled())
+    if (isCancelled() || result.readFailed)
         return result;
 
     // c[k] = sum_n reference[n] * candidate[n + k], k = 0 .. 2 * lagRange, via FFT.
@@ -182,7 +182,7 @@ OriginalPlan planOriginal (const juce::File& originalFile,
     OriginalPlan plan;
     const bool isMp3 = container.equalsIgnoreCase ("mp3");
 
-    std::unique_ptr<juce::AudioFormatReader> reader (formats.createReaderFor (originalFile));
+    auto reader = openCheckedReader (originalFile, formats);
 
     if (reader == nullptr)
     {
@@ -219,7 +219,15 @@ OriginalPlan planOriginal (const juce::File& originalFile,
         return plan;
     }
 
-    auto source = std::make_unique<ReaderFrameSource> (std::move (reader), plan.leadingSkip, songFrames);
+    // Called when the format manager may be gone.
+    const auto reopen = [originalFile]
+    {
+        juce::AudioFormatManager basicFormats;
+        basicFormats.registerBasicFormats();
+        return openCheckedReader (originalFile, basicFormats);
+    };
+
+    auto source = std::make_unique<ReaderFrameSource> (std::move (reader), plan.leadingSkip, songFrames, reopen);
     plan.measured = measureAlignment (*source, stems, songFrames, sampleRate, cancelled);
 
     plan.summary = container.toLowerCase() + " original: leading skip " + juce::String (plan.leadingSkip);
@@ -235,11 +243,17 @@ OriginalPlan planOriginal (const juce::File& originalFile,
         plan.summary << ", measured lag " << plan.measured.lagFrames << " frames, correlation "
                      << juce::String (plan.measured.correlation, 3);
     else
-        plan.summary << ", alignment not measurable (too quiet or cancelled)";
+        plan.summary << ", alignment not measurable (too quiet, unreadable or cancelled)";
 
     if (cancelled && cancelled())
     {
         plan.reason = "Checking the original was cancelled.";
+        return plan;
+    }
+
+    if (plan.measured.readFailed)
+    {
+        plan.reason = "The original file cannot be read.";
         return plan;
     }
 

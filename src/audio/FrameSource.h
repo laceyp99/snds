@@ -4,7 +4,9 @@
 #include <juce_core/juce_core.h>
 
 #include <cstdint>
+#include <functional>
 #include <memory>
+#include <utility>
 
 namespace snds::audio
 {
@@ -30,18 +32,52 @@ public:
     virtual bool read (std::int64_t startFrame, float* const* destination, int numFrames) = 0;
 };
 
+/** Passes reads on and notes those that gave less than the stream still holds. JUCE's readers do not look: they
+    hand out silence for the missing bytes and report success. */
+class CheckedInputStream final : public juce::InputStream
+{
+public:
+    explicit CheckedInputStream (std::unique_ptr<juce::InputStream> stream);
+
+    /** Whether a read has failed since the last call. */
+    bool takeFailure() noexcept { return std::exchange (failed, false); }
+
+    juce::int64 getTotalLength() override { return length; }
+    juce::int64 getPosition() override { return stream->getPosition(); }
+
+    /** Also after a failure: JUCE's MP3 decoder looks for its next frame, reading on and on, until this is true. */
+    bool isExhausted() override { return failed || stream->getPosition() >= length; }
+
+    bool setPosition (juce::int64 position) override;
+    int read (void* destination, int bytes) override;
+
+private:
+    const std::unique_ptr<juce::InputStream> stream;
+    const juce::int64 length;
+    bool failed;
+};
+
+/** Opens a file like AudioFormatManager::createReaderFor(), through a CheckedInputStream. Returns null if it
+    cannot be read. */
+std::unique_ptr<juce::AudioFormatReader> openCheckedReader (const juce::File& file, juce::AudioFormatManager& formats);
+
 /** Reads a WAV or MP3 through a JUCE AudioFormatReader. Mono is duplicated to both channels;
     channels beyond the second are ignored.
 
     `leadingFramesToSkip` drops that many decoded frames from the start (decoder delay of an
     MP3 whose decoder does not trim it); `usableFrames` (when >= 0) caps the length.
+
+    With a reader from openCheckedReader(), read() also returns false for data that is missing.
+    `reopen` gives a new reader of the same file, for the read after a failed one: a handle to a share that
+    went away stays dead, and JUCE's MP3 decoder is out of place after a gap.
 */
 class ReaderFrameSource final : public FrameSource
 {
 public:
     explicit ReaderFrameSource (std::unique_ptr<juce::AudioFormatReader> reader,
                                 std::int64_t leadingFramesToSkip = 0,
-                                std::int64_t usableFrames = -1);
+                                std::int64_t usableFrames = -1,
+                                std::function<std::unique_ptr<juce::AudioFormatReader>()> reopen = {});
 
     int getSampleRate() const noexcept override { return sampleRate; }
     std::int64_t getLengthInFrames() const noexcept override { return length; }
@@ -50,7 +86,11 @@ public:
     int getSourceChannelCount() const noexcept { return channels; }
 
 private:
+    bool readFrom (juce::AudioFormatReader& from, float* const* destination, std::int64_t firstFrame, int numFrames);
+
     std::unique_ptr<juce::AudioFormatReader> reader;
+    std::function<std::unique_ptr<juce::AudioFormatReader>()> reopen;
+    bool lastReadFailed = false;
     int sampleRate = 0;
     int channels = 0;
     std::int64_t skip = 0;
