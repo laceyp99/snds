@@ -42,7 +42,8 @@ public:
     /** The last request, whether it went out or not. */
     Value loadRequested() const noexcept { return unpack (requested.load (std::memory_order_acquire)); }
 
-    /** Control thread: asks for a new position. */
+    /** Asks for a new position. Control thread only: two threads could give their requests the same number,
+        and one would be lost. */
     void request (std::int64_t frame) noexcept
     {
         requested.store (pack ({ loadRequested().generation + 1, frame }), std::memory_order_release);
