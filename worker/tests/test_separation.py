@@ -191,6 +191,37 @@ def test_demucs_separator_rejects_a_corrupt_checkpoint(
     assert error.value.code == "model_missing"
 
 
+@pytest.mark.parametrize("fails", [False, True])
+def test_cpu_separation_rounds_denormals_to_zero_only_while_it_runs(monkeypatch, fails) -> None:
+    torch = pytest.importorskip("torch")
+    apply = pytest.importorskip("demucs.apply")
+
+    def denormals_are_zero() -> bool:
+        return (torch.tensor([1e-39]) * 0.5).item() == 0.0
+
+    seen = []
+
+    def apply_model(_model, mix, **_options):
+        seen.append(denormals_are_zero())
+        if fails:
+            raise RuntimeError("boom")
+        return mix[:, None].expand(-1, 4, -1, -1)
+
+    monkeypatch.setattr(apply, "apply_model", apply_model)
+    separator = separation.DemucsSeparator.__new__(separation.DemucsSeparator)
+    separator._device = torch.device("cpu")
+    monkeypatch.setattr(separator, "_segment_count", lambda _frames: 1, raising=False)
+    separator._model = None
+
+    try:
+        separator.separate(torch.rand(2, 100), lambda _fraction: None, CancelToken())
+    except RuntimeError:
+        assert fails
+
+    assert seen == [True]
+    assert not denormals_are_zero()
+
+
 # --- Normalization ---------------------------------------------------------------------------
 
 

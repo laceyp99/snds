@@ -204,20 +204,29 @@ class DemucsSeparator:
 
         pool = _SegmentPool(self._segment_count(wav.shape[-1]), progress, token)
         random.seed(0)
-        with torch.inference_mode():
-            estimate = apply_model(
-                self._model,
-                ((wav - mean) / std)[None],
-                device=self._device,
-                shifts=0,
-                split=True,
-                overlap=OVERLAP,
-                progress=False,
-                pool=pool,
-            )[0]
-            if self._device.type == "cuda":
-                torch.cuda.synchronize(self._device)
-            stems = (estimate.cpu() * std + mean).contiguous()
+        on_cpu = self._device.type == "cpu"
+        if on_cpu:
+            # The attention layers make numbers so close to zero (denormals) that the CPU handles
+            # them many times slower. Rounding them to zero changes the stems by about -120 dB.
+            torch.set_flush_denormal(True)
+        try:
+            with torch.inference_mode():
+                estimate = apply_model(
+                    self._model,
+                    ((wav - mean) / std)[None],
+                    device=self._device,
+                    shifts=0,
+                    split=True,
+                    overlap=OVERLAP,
+                    progress=False,
+                    pool=pool,
+                )[0]
+                if self._device.type == "cuda":
+                    torch.cuda.synchronize(self._device)
+                stems = (estimate.cpu() * std + mean).contiguous()
+        finally:
+            if on_cpu:
+                torch.set_flush_denormal(False)
 
         if self._device.type == "cuda":
             torch.cuda.empty_cache()
