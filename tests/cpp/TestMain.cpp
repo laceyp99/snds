@@ -185,7 +185,7 @@ int runFakePublish (const std::string& request, const std::string& mode)
     if (mode == "disk-full")
     {
         emit (
-            R"({"protocol":1,"type":"failure","code":"disk_full","message":"No space left on the device.","retryable":false,"suggestedAction":"free_disk_space"})");
+            R"({"protocol":1,"type":"failure","code":"disk_full","message":"No space left on the device.","retryable":true,"suggestedAction":"free_disk_space"})");
         return 13;
     }
 

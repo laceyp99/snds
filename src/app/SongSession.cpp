@@ -630,7 +630,7 @@ void SongSession::handleFailureEvent (const FailureEvent& failure)
     auto text = describeFailureCode (failure);
     const bool conflict = failure.code == "cache_conflict";
 
-    releaseJob (false);
+    releaseJob (failure.code == "disk_full"); // artwork and logs would only take up more of a full disk
 
     if (conflict)
     {
