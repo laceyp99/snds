@@ -33,7 +33,7 @@ namespace snds
     nothing here is persisted and the mix reset does not touch them.
 
     The song's picture is decoded in the background (ArtworkLoader). An ordinary cover still appears with
-    its song; while a large one loads, the cap is plain (never the previous song's picture).
+    its song; while a large one loads, the cap is plain (never the previous song's picture) and the colours stay.
 
     Fullscreen moves the same host into a FullscreenVisualsWindow (square framing) and back.
 */

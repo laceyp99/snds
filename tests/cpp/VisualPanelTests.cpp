@@ -406,18 +406,19 @@ private:
         expect (Pump::until (loaded, 30000));
         expect (shown() == juce::Colours::red);
 
-        // The next song's picture takes long: a plain cap and the default colours meanwhile.
+        // The next song's picture takes long: a plain cap meanwhile, and the colours do not flicker.
+        const auto accentBefore = panel.getTheme().accent;
         panel.setSong (songWithPicture ("slow blue.png"));
         expect (panel.isArtworkLoading());
         expect (shown() == theme::coneCentre, "a plain cap, not the last song's picture");
-        expect (! panel.getTheme().fromArtwork);
+        expect (panel.getTheme().accent == accentBefore);
 
         // Its tempo is changed while it loads: nothing starts again.
         const auto decodesBefore = decodes.load();
         panel.setSong (songWithPicture ("slow blue.png"));
         slowMayFinish->signal();
         expect (Pump::until (loaded, 30000));
-        expect (shown() == juce::Colours::blue && panel.getTheme().fromArtwork);
+        expect (shown() == juce::Colours::blue && panel.getTheme().accent != accentBefore);
 
         // The same song set again keeps its picture; a replaced file is another picture.
         const auto callsBefore = seen->artworkCalls;

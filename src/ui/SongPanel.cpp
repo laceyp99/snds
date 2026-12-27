@@ -156,9 +156,12 @@ void SongPanel::loadArtwork()
         showArtwork ({});
         return;
     }
+    else
+    {
+        refreshTheme();
+    }
 
-    refreshTheme();
-    pushArtwork();
+    pushArtwork(); // while a picture loads, the colours stay: they change once, together with it
 }
 
 void SongPanel::showArtwork (const juce::Image& image)
