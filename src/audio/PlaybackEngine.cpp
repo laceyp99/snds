@@ -390,8 +390,9 @@ struct PlaybackEngine::Session
         if (atEnd)
             return length;
 
-        const auto raw = static_cast<std::int64_t> (
-            std::floor (static_cast<double> (startPosition) + resampler.getNextOutputTime() + 1.0e-6));
+        // The last step of a converter that goes over several song frames at a time may land past the end.
+        const auto time = std::min (static_cast<double> (pushedReal), resampler.getNextOutputTime());
+        const auto raw = static_cast<std::int64_t> (std::floor (static_cast<double> (startPosition) + time + 1.0e-6));
         auto frame = raw % length;
 
         if (frame == 0 && raw > 0 && ! looping.load (std::memory_order_relaxed))

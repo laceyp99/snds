@@ -27,7 +27,7 @@ constexpr int fade = 1323;          // the 30 ms Original / Stem Mix crossfade
 constexpr int safeReadAhead = 4410; // smallConfig()
 constexpr int readAhead = 17640;    // likewise
 
-/** What reaches a device that runs at the song's rate (the song's own samples) or faster (converted). The
+/** What reaches a device that runs at the song's rate (the song's own samples) or at another (converted). The
     reference converter is computed in double precision straight from the filter's definition in Resampler.cpp:
     a Kaiser-windowed sinc, normalised for every phase. */
 struct Output
@@ -43,7 +43,7 @@ struct Output
         if (up == down)
             return;
 
-        constexpr double cutoff = 0.929;
+        const double cutoff = 0.929 * std::min (1.0, static_cast<double> (up) / down);
         constexpr double beta = 9.0;
         halfWidth = static_cast<int> (std::ceil (40.0 / cutoff));
 
@@ -309,7 +309,7 @@ struct Model
 
         if (adopted && waitingSeek < 0)
         {
-            const auto raw = start + now.output->frameOf (emitted);
+            const auto raw = start + std::min (taken, now.output->frameOf (emitted)); // no further than the song
             position = atEnd ? now.length : raw % now.length;
 
             if (position == 0 && raw > 0 && ! now.looping)
@@ -483,7 +483,7 @@ private:
 
             if (produced == limit)
             {
-                if (const auto raw = state.start + output.frameOf (state.emitted);
+                if (const auto raw = state.start + std::min (state.taken, output.frameOf (state.emitted));
                     target == 0 && ! now.looping && raw > 0 && raw % now.length == 0)
                     state.atEnd = true; // the fade-out used up the song
 
@@ -536,7 +536,7 @@ private:
                 ++mixKept;
             }
 
-            if (originalHeard && ! now.originalReadable)
+            if (originalHeard && ! now.originalReadable && state.next < now.originalLength)
             {
                 auto silent = state; // only what is heard already may turn out to be silence
                 silent.takeChunk (now, true, true);
@@ -563,7 +563,7 @@ public:
     void runTest() override
     {
         beginTest (
-            "EngineModel: under random control, stalls, failing and slow reads, at 44.1, 48 and 96 kHz, every sample "
+            "EngineModel: under random control, stalls, failing and slow reads, at 22.05 to 96 kHz, every sample "
             "and position is one a correct engine could give");
 
         // SNDS_MODEL_SEEDS=<first>-<last> runs other seeds, for example to repeat one that failed.
@@ -997,7 +997,9 @@ private:
         return problem.isEmpty() ? problem : problem + "; last:" + history;
     }
 
-    const std::array<Output, 3> outputs { Output (rate), Output (48000), Output (96000) }; // taken in turn
+    const std::array<Output, 5> outputs {
+        Output (rate), Output (48000), Output (96000), Output (22050), Output (32000)
+    }; // taken in turn
     float largestError = 0.0f;
     std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, unread = 0, underruns = 0;
 };

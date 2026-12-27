@@ -126,6 +126,7 @@ public:
         testSeekAtTheVeryEnd();
         testControlDuringACallback();
         testPlayDuringTheLastCallback();
+        testPauseThatEndsWithASongAboveTheDeviceRate();
         testSeekDuringTheFirstCallback();
         testLoopSeamIsClickFree();
         testSeeksAreClickFree();
@@ -511,6 +512,40 @@ private:
                 renderOffline (engine, 8000, 64), target, "with " + juce::String (framesLeft) + " left");
             expect (engine.isPlaying() && ! engine.hasReachedEnd());
         }
+    }
+
+    void testPauseThatEndsWithASongAboveTheDeviceRate()
+    {
+        beginTest ("Transport: a pause that uses up a song whose rate is above the device's is at its end, and Play "
+                   "starts again");
+
+        for (const auto& [songRate, deviceRate] :
+             { std::pair { 96000, 44100 }, { 96000, 48000 }, { 88200, 44100 }, { 192000, 48000 } })
+            for (const bool looping : { false, true })
+                for (int extra = 0; extra < 8; ++extra) // where the last step lands depends on the length
+                {
+                    const std::int64_t length = songRate + extra;
+                    const std::int64_t start = songRate / 4 * 3;
+                    const auto fadeOut = rampFrames (deviceRate);
+                    const auto toEnd = static_cast<std::int64_t> (
+                        std::ceil (static_cast<double> (length - start) * deviceRate / songRate - 1.0e-6));
+                    PlaybackEngine engine;
+                    engine.prepare (deviceRate, 512);
+                    engine.setLooping (looping);
+                    expect (engine.load (makeToneSources (songRate, length), start));
+                    engine.play();
+                    renderOffline (engine, toEnd - fadeOut, 441);
+                    engine.pause();
+                    renderOffline (engine, fadeOut, fadeOut);
+                    const auto what = juce::String (songRate) + " on " + juce::String (deviceRate) + " Hz, "
+                                    + juce::String (length) + " frames" + (looping ? ", looping" : "");
+                    const auto position = engine.getPositionFrames();
+                    expect (engine.hasReachedEnd() == ! looping, what);
+                    expect (looping ? position < 4 : position == length, what + ": at " + juce::String (position));
+                    engine.play();
+                    const auto again = renderOffline (engine, 4096, 512);
+                    expect (again.left.back() != 0.0f && engine.isPlaying(), what + ": Play was ignored");
+                }
     }
 
     void testSeekDuringTheFirstCallback()
