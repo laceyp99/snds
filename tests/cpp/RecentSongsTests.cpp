@@ -13,6 +13,10 @@
 
 #include <algorithm>
 #include <atomic>
+#include <condition_variable>
+#include <map>
+#include <mutex>
+#include <set>
 
 namespace snds
 {
@@ -57,8 +61,10 @@ public:
         testRefreshesWhileHanging();
         testStaleAnswers();
         testDestroyedWhileHanging();
+        testRandomOrder();
         testPanel();
         testPanelKeepsItsPlace();
+        testScreenReader();
         testPanelHeight();
     }
 
@@ -395,6 +401,275 @@ private:
         expectEquals (rig.deliveries, deliveries);
     }
 
+    /** Servers that answer one check at a time, when told to; exists() waits for its turn. */
+    struct ScriptedServers
+    {
+        bool exists (const juce::File& file)
+        {
+            const auto path = file.getFullPathName();
+            const auto server = serverOf (path);
+            std::unique_lock<std::mutex> lock (mutex);
+            turn.wait (lock, [&] { return closing || turns[server] > 0; });
+            --turns[server];
+            return present[path];
+        }
+
+        /** Lets the next `files` questions to this server be answered. */
+        void answer (const juce::String& server, size_t files)
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            turns[server] += static_cast<int> (files);
+            turn.notify_all();
+        }
+
+        void toggle (const juce::String& path)
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            present[path] = ! present[path];
+        }
+
+        bool isPresent (const juce::String& path)
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            return present[path];
+        }
+
+        void close()
+        {
+            const std::lock_guard<std::mutex> lock (mutex);
+            closing = true;
+            turn.notify_all();
+        }
+
+        static juce::String serverOf (const juce::String& path)
+        {
+            return path.substring (2).upToFirstOccurrenceOf ("\\", false, false);
+        }
+
+    private:
+        std::mutex mutex;
+        std::condition_variable turn;
+        std::map<juce::String, int> turns;
+        std::map<juce::String, bool> present;
+        bool closing = false;
+    };
+
+    /** One random history of a RecentLibrary, compared after every step with a plain model of it: the rows are
+        the newest wanted songs, each with its cache entry of that refresh and the newest answer about it. */
+    void runRandomHistory (juce::int64 seed, int steps)
+    {
+        const auto label = "seed " + juce::String (seed);
+        juce::Random random (seed);
+        const ScopedTempDirectory temp;
+        const DataPaths paths { temp.child ("home") };
+        const auto servers = std::make_shared<ScriptedServers>();
+        DispatchQueue queue;
+        std::atomic<int> posted { 0 };
+        std::vector<LibraryItem> rows;
+
+        RecentLibrary library (
+            paths,
+            [&] (std::vector<LibraryItem> items) { rows = std::move (items); },
+            [&, post = queue.dispatcher()] (std::function<void()> work)
+            {
+                post (std::move (work));
+                ++posted; // after the queue has it, so a test that saw the count can run it
+            },
+            [servers] (const juce::File& file) { return servers->exists (file); });
+
+        // The model. A server has one running check, and is asked again when that ends if a refresh wanted it.
+        std::vector<std::pair<juce::String, juce::String>> wanted; // key, original
+        std::set<juce::String> prepared, preparedAtRefresh, due;
+        std::map<juce::String, std::set<juce::String>> running;
+        std::map<juce::String, bool> known;
+        int expectedPosts = 0;
+
+        const auto isWanted = [&] (const juce::String& path)
+        { return std::any_of (wanted.begin(), wanted.end(), [&] (const auto& song) { return song.second == path; }); };
+        const auto startChecks = [&]
+        {
+            for (const auto& server : std::exchange (due, {}))
+            {
+                if (running.count (server) > 0)
+                {
+                    due.insert (server);
+                    continue;
+                }
+
+                std::set<juce::String> files;
+
+                for (const auto& [key, path] : wanted)
+                    if (ScriptedServers::serverOf (path) == server)
+                        files.insert (path);
+
+                if (! files.empty())
+                    running[server] = files;
+            }
+        };
+        const auto takeAnswer = [&] (const juce::String& server)
+        {
+            for (const auto& path : running[server])
+                if (isWanted (path))
+                    known[path] = servers->isPresent (path);
+
+            running.erase (server);
+            startChecks();
+        };
+        const auto refresh = [&] (int times)
+        {
+            for (int i = 0; i < times; ++i)
+            {
+                wanted.clear();
+                std::vector<RecentSong> recents;
+                std::vector<juce::File> originals;
+
+                for (int song = 0; song < 8; ++song)
+                    if (random.nextInt (4) > 0)
+                    {
+                        const auto key = keyOf (song);
+                        const auto path = "\\\\server" + juce::String (random.nextInt (5)) + "\\x\\"
+                                        + juce::String (random.nextInt (2)) + ".wav";
+                        wanted.insert (wanted.begin() + random.nextInt (static_cast<int> (wanted.size()) + 1),
+                                       { key, path });
+                    }
+
+                for (const auto& [key, path] : wanted)
+                {
+                    recents.push_back ({ key, key, path });
+                    originals.emplace_back (path);
+                    due.insert (ScriptedServers::serverOf (path));
+                }
+
+                startChecks();
+                library.refresh (std::move (recents), std::move (originals));
+            }
+
+            // Refreshes that come while the cache is read share one more read.
+            expectedPosts += juce::jmin (times, 2);
+            preparedAtRefresh = prepared;
+        };
+        const auto settle = [&]
+        {
+            const auto arrived = queue.pumpUntil ([&] { return posted == expectedPosts; }, 10000);
+            queue.runQueued();
+            std::erase_if (known, [&] (const auto& answer) { return ! isWanted (answer.first); });
+            return arrived;
+        };
+        const auto rowsMatch = [&]
+        {
+            if (rows.size() != wanted.size())
+                return false;
+
+            for (size_t i = 0; i < rows.size(); ++i)
+            {
+                using State = LibraryItem::State;
+                const auto& [key, path] = wanted[i];
+                const auto answer = known.find (path);
+                const auto unknown = answer == known.end();
+                const auto expected = preparedAtRefresh.count (key) > 0
+                                        ? (unknown || answer->second ? State::ready : State::originalMoved)
+                                        : (unknown          ? State::checking
+                                           : answer->second ? State::needsPreparing
+                                                            : State::missing);
+
+                if (rows[i].key != key || rows[i].sourcePath != path || rows[i].state != expected)
+                    return false;
+            }
+
+            return true;
+        };
+
+        for (int step = 0; step < steps; ++step)
+        {
+            // Server 4 never answers at all.
+            const auto server = "server" + juce::String (random.nextInt (4));
+            const auto canAnswer = running.count (server) > 0;
+            const auto answer = [&]
+            {
+                servers->answer (server, running[server].size());
+                ++expectedPosts;
+            };
+
+            switch (random.nextInt (6))
+            {
+                case 0: // a song is prepared, or its cache entry deleted; seen at the next refresh
+                {
+                    const auto song = random.nextInt (8);
+                    const auto key = keyOf (song);
+
+                    if (prepared.erase (key) > 0)
+                        paths.cacheDirectory().getChildFile (key).deleteRecursively();
+                    else
+                    {
+                        fixtureOf (song).write (paths.cacheDirectory(), {}, 10);
+                        prepared.insert (key);
+                    }
+
+                    break;
+                }
+
+                case 1: // an original appears or goes away; seen at the next answer
+                    servers->toggle ("\\\\" + server + "\\x\\" + juce::String (random.nextInt (2)) + ".wav");
+                    break;
+
+                case 2:
+                    refresh (1);
+                    break;
+                case 3:
+                    refresh (2 + random.nextInt (3));
+                    break;
+
+                case 4:
+                    if (canAnswer)
+                    {
+                        answer();
+                        takeAnswer (server);
+                    }
+
+                    break;
+
+                default: // the answer has arrived but is only handled after a newer refresh: it can be stale
+                    if (canAnswer)
+                    {
+                        answer();
+
+                        while (posted < expectedPosts)
+                            juce::Thread::sleep (1);
+
+                        refresh (1 + random.nextInt (2));
+                        takeAnswer (server);
+                    }
+            }
+
+            const auto arrived = settle();
+            expect (arrived && rowsMatch(), label + ", step " + juce::String (step));
+
+            if (! arrived || ! rowsMatch())
+                break;
+        }
+
+        servers->close();
+    }
+
+    static SongFixture fixtureOf (int song)
+    {
+        SongFixture fixture;
+        fixture.sha256 = juce::String::repeatedString ("a" + juce::String (song), 32);
+        return fixture;
+    }
+
+    static juce::String keyOf (int song) { return fixtureOf (song).key(); }
+
+    void testRandomOrder()
+    {
+        beginTest ("RecentSongs: refreshes, removals, moves and answers in any order always end in the newest rows");
+        // SNDS_RANDOM_HISTORIES=<n> runs n of them, for a long local run.
+        const auto count = juce::SystemStats::getEnvironmentVariable ("SNDS_RANDOM_HISTORIES", "4").getIntValue();
+
+        for (int seed = 1; seed <= count; ++seed)
+            runRandomHistory (seed, 60);
+    }
+
     void testPanel()
     {
         beginTest ("RecentSongs: the list offers Open, Locate and Remove only where they apply");
@@ -468,6 +743,66 @@ private:
         expectEquals (list->getVerticalPosition(), position);
         expect (locate->isEnabled(), "the buttons follow the new state");
         expectEquals (list->getListBoxModel()->getNameForRow (12), juce::String ("song, Gone"));
+    }
+
+    void testScreenReader()
+    {
+        beginTest ("RecentSongs: in a real window a screen reader gets each row's text and state, and keeps its place");
+        ImportPanel panel;
+        panel.setSize (900, 400);
+        std::vector<LibraryItem> songs {
+            { "k0", "first.wav", "0:10", "", LibraryItem::State::ready },
+            { "k1", "second.wav", "Looking for the original...", "", LibraryItem::State::checking },
+        };
+        panel.setLibrary (songs);
+        panel.addToDesktop (juce::ComponentPeer::windowHasTitleBar);
+        panel.setVisible (true);
+        panel.toFront (true);
+        MessageLoop::pump (100);
+        auto* list = findList (panel);
+        list->selectRow (1);
+
+        const auto rowHandler = [&] (int row)
+        {
+            auto* component = list->getComponentAt (list->getRowPosition (row, true).getCentre());
+            return component != nullptr ? component->getAccessibilityHandler() : nullptr;
+        };
+        const auto* before = rowHandler (1);
+        expect (before != nullptr && rowHandler (0) != nullptr);
+
+        if (before == nullptr || rowHandler (0) == nullptr)
+            return;
+
+        expectEquals (rowHandler (0)->getTitle(), juce::String ("first.wav, 0:10"));
+        expectEquals (before->getTitle(), juce::String ("second.wav, Looking for the original..."));
+        expect (before->getCurrentState().isSelected() && ! rowHandler (0)->getCurrentState().isSelected());
+
+        // Another program can hold the keyboard (or no one is signed in): then only the focus check is left out.
+        list->grabKeyboardFocus();
+        MessageLoop::pump (50);
+        const auto focused = list->hasKeyboardFocus (true);
+
+        if (! focused)
+            logMessage ("The window could not get the keyboard focus; the focus check was skipped.");
+
+        songs[1].state = LibraryItem::State::missing;
+        songs[1].subtitle = "Gone";
+        panel.setLibrary (songs);
+        MessageLoop::pump (50);
+
+        expect (rowHandler (1) == before, "the same row, so a reader stays on it");
+        expectEquals (before->getTitle(), juce::String ("second.wav, Gone"));
+        expect (before->getCurrentState().isSelected());
+        expect (! focused || list->hasKeyboardFocus (true));
+
+        // With the focus on a button, an answer that leaves it usable does not move the focus.
+        if (auto* remove = findButton (panel, "Remove"); focused && remove != nullptr)
+        {
+            remove->grabKeyboardFocus();
+            songs[1].subtitle = "Gone again";
+            panel.setLibrary (songs);
+            expect (remove->hasKeyboardFocus (false));
+        }
     }
 
     void testPanelHeight()
