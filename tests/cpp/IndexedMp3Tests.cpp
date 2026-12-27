@@ -296,6 +296,7 @@ public:
         testWrappers();
         testFallback();
         testReading();
+        testArtwork();
         testAlignment();
     }
 
@@ -498,6 +499,24 @@ private:
             log.broken = false;
             expect (readFrom (flaky, start, 5000) == part (all, start, 5000));
             expect (! flaky.isUsingFallback());
+        }
+    }
+
+    void testArtwork()
+    {
+        beginTest ("IndexedMp3: the LAME tag is found behind megabytes of artwork");
+        ScopedTempDirectory temp;
+        const auto audio = join (fixtureFrames ("tone-stereo-44100.mp3"));
+
+        // Just below, just above and far above the 64 KiB read at a time.
+        for (const int artwork : { 65000, 65536, 2000000 })
+        {
+            const auto file = temp.child (juce::String (artwork) + ".mp3");
+            const auto bytes = id3v2 (artwork) + audio;
+            expect (file.replaceWithData (bytes.data(), bytes.size()));
+            const auto info = parseMp3 (file);
+            expect (info.hasLameTag, juce::String (artwork));
+            expectEquals (predictedLeadingSkip (info), 576 + standardDecoderDelay);
         }
     }
 

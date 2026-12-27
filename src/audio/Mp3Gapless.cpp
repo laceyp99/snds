@@ -1,12 +1,15 @@
 #include "audio/Mp3Gapless.h"
 
 #include <algorithm>
+#include <array>
 #include <cstring>
 
 namespace snds::audio
 {
 namespace
 {
+constexpr std::size_t id3v2HeaderBytes = 10;
+
 std::uint32_t readBigEndian32 (const std::uint8_t* p)
 {
     return (static_cast<std::uint32_t> (p[0]) << 24) | (static_cast<std::uint32_t> (p[1]) << 16)
@@ -47,19 +50,28 @@ Mp3FrameHeader parseMp3FrameHeader (const std::uint8_t* p)
     return header;
 }
 
+namespace
+{
+/** The whole ID3v2 tag at the start of `data`, 0 if there is none. */
+std::size_t id3v2Size (const void* data, std::size_t size)
+{
+    const auto* bytes = static_cast<const std::uint8_t*> (data);
+
+    if (size < id3v2HeaderBytes || std::memcmp (bytes, "ID3", 3) != 0)
+        return 0;
+
+    const auto tagSize = (static_cast<std::size_t> (bytes[6] & 0x7F) << 21)
+                       | (static_cast<std::size_t> (bytes[7] & 0x7F) << 14)
+                       | (static_cast<std::size_t> (bytes[8] & 0x7F) << 7) | static_cast<std::size_t> (bytes[9] & 0x7F);
+    return id3v2HeaderBytes + tagSize + ((bytes[5] & 0x10) != 0 ? id3v2HeaderBytes : 0);
+}
+} // namespace
+
 Mp3Info parseMp3 (const void* data, std::size_t size)
 {
     Mp3Info info;
     const auto* bytes = static_cast<const std::uint8_t*> (data);
-    std::size_t position = 0;
-
-    if (size >= 10 && std::memcmp (bytes, "ID3", 3) == 0)
-    {
-        const auto tagSize =
-            (static_cast<std::size_t> (bytes[6] & 0x7F) << 21) | (static_cast<std::size_t> (bytes[7] & 0x7F) << 14)
-            | (static_cast<std::size_t> (bytes[8] & 0x7F) << 7) | static_cast<std::size_t> (bytes[9] & 0x7F);
-        position = 10 + tagSize + ((bytes[5] & 0x10) != 0 ? 10 : 0);
-    }
+    auto position = id3v2Size (data, size);
 
     // Find the first frame (resync over padding between the tag and the audio).
     Mp3FrameHeader header;
@@ -140,7 +152,11 @@ Mp3Info parseMp3 (const juce::File& file)
     if (! stream.openedOk())
         return {};
 
-    // The tag lives in the first frame; 64 KiB covers a large ID3v2 header as well.
+    // The tag lives in the first frame, after any ID3v2 tag, which artwork can make megabytes long.
+    std::array<std::uint8_t, id3v2HeaderBytes> start {};
+    const auto got = stream.read (start.data(), static_cast<int> (start.size()));
+    stream.setPosition (static_cast<juce::int64> (id3v2Size (start.data(), static_cast<std::size_t> (got))));
+
     juce::MemoryBlock block;
     stream.readIntoMemoryBlock (block, 65536);
     return parseMp3 (block.getData(), block.getSize());
