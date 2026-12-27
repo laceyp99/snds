@@ -196,6 +196,9 @@ thread carries on from there, so the frames missed during a long stall are never
 while it is behind keeps the stem mix playing and crossfades when it rejoins; a start or seek on Original waits
 for it, and an original that stalls while it is heard is an underrun like any other.
 
+The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
+step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
+
 Unloading a song closes the stem files at once. If a read of the original hangs, its stream and thread are left
 to end by themselves instead of blocking the message thread.
 

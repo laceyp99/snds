@@ -36,7 +36,7 @@ struct PlaybackEngine::Session
           sourceRate (sources.sampleRate),
           length (sources.lengthFrames),
           prefetch ("SNDS prefetch"),
-          originalPrefetch ("SNDS original prefetch")
+          originalPrefetch ("SNDS original prefetch", &prefetch)
     {
         looping.store (loop);
 

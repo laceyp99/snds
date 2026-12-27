@@ -133,11 +133,15 @@ private:
 };
 
 /** One background thread that keeps a set of streams filled, round-robin, one chunk each per
-    pass. Streams must outlive the thread (stop() or destroy it first). */
+    pass. Streams must outlive the thread (stop() or destroy it first).
+
+    The audio thread cannot wake it, so an idle thread looks for work every 5 ms. One with a `leader`
+    need not: its streams are played in step with the leader's, which wakes it on finding work. Stop
+    the leader first. */
 class PrefetchThread final : private juce::Thread
 {
 public:
-    explicit PrefetchThread (juce::String name);
+    explicit PrefetchThread (juce::String name, PrefetchThread* leader = nullptr);
     ~PrefetchThread() override;
 
     /** Adds a stream before start(). */
@@ -156,6 +160,8 @@ private:
     void run() override;
 
     std::vector<PrefetchStream*> streams;
+    PrefetchThread* follower = nullptr;
+    const bool isLed;
     juce::WaitableEvent wake;
 };
 } // namespace snds::audio

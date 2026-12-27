@@ -195,9 +195,12 @@ bool PrefetchStream::hasReachedLimit (std::uint32_t generation) const noexcept
 }
 
 //==============================================================================
-PrefetchThread::PrefetchThread (juce::String name)
-    : juce::Thread (std::move (name))
+PrefetchThread::PrefetchThread (juce::String name, PrefetchThread* leaderToUse)
+    : juce::Thread (std::move (name)),
+      isLed (leaderToUse != nullptr)
 {
+    if (leaderToUse != nullptr)
+        leaderToUse->follower = this;
 }
 
 PrefetchThread::~PrefetchThread()
@@ -236,10 +239,16 @@ void PrefetchThread::run()
         bool didWork = false;
 
         for (auto* stream : streams)
-            didWork = stream->produce() || didWork;
+            if (stream->produce())
+            {
+                didWork = true;
+
+                if (follower != nullptr)
+                    follower->notify();
+            }
 
         if (! didWork)
-            wake.wait (5);
+            wake.wait (isLed ? 100 : 5);
     }
 }
 } // namespace snds::audio
