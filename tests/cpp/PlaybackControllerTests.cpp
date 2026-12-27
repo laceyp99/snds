@@ -15,6 +15,10 @@
 
 #include <cmath>
 
+#define NOMINMAX
+#include <windows.h>
+#include <winioctl.h>
+
 namespace snds
 {
 namespace
@@ -120,6 +124,49 @@ struct Package
     juce::String key;
 };
 
+/** Makes the next open of `file` hang until release(), as it would on a share that stopped answering:
+    an opportunistic lock, which Windows breaks (and waits for) before letting anyone else in. */
+class StalledFile
+{
+public:
+    explicit StalledFile (const juce::File& file)
+        : handle (CreateFileW (file.getFullPathName().toWideCharPointer(),
+                               GENERIC_READ,
+                               FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                               nullptr,
+                               OPEN_EXISTING,
+                               FILE_FLAG_OVERLAPPED,
+                               nullptr))
+    {
+        overlapped.hEvent = CreateEventW (nullptr, TRUE, FALSE, nullptr);
+        granted =
+            DeviceIoControl (handle, FSCTL_REQUEST_BATCH_OPLOCK, nullptr, 0, nullptr, 0, nullptr, &overlapped) == 0
+            && GetLastError() == ERROR_IO_PENDING;
+    }
+
+    ~StalledFile()
+    {
+        release();
+        CloseHandle (overlapped.hEvent);
+    }
+
+    /** True once somebody hangs in an open of the file. */
+    bool waitUntilHit() const { return granted && WaitForSingleObject (overlapped.hEvent, 20000) == WAIT_OBJECT_0; }
+
+    void release()
+    {
+        if (handle != INVALID_HANDLE_VALUE)
+            CloseHandle (std::exchange (handle, INVALID_HANDLE_VALUE));
+    }
+
+    JUCE_DECLARE_NON_COPYABLE (StalledFile)
+
+private:
+    HANDLE handle;
+    OVERLAPPED overlapped {};
+    bool granted = false;
+};
+
 struct Rig
 {
     Rig()
@@ -131,6 +178,12 @@ struct Rig
     bool pumpUntilState (PlaybackState state, int timeoutMs = 30000)
     {
         return queue.pumpUntil ([&] { return controller.view().state == state; }, timeoutMs);
+    }
+
+    bool pumpUntilOriginalChecked()
+    {
+        return queue.pumpUntil ([&]
+                                { return controller.view().original.kind != OriginalAvailability::Kind::checking; });
     }
 
     DispatchQueue queue;
@@ -148,6 +201,9 @@ public:
 
     void runTest() override
     {
+        testPlayableBeforeTheOriginalIsChecked();
+        testOriginalArrivesWhilePaused();
+        testLeavingDuringTheCheck();
         testOpenAndTransport();
         testOriginalStates();
         testFailures();
@@ -155,6 +211,7 @@ public:
         testClosingFreesFiles();
         testReloadKeepsPosition();
         testOriginalResolvedLate();
+        testLateOriginalJoinsSeamlessly();
         testWaitsForDevice();
         testNewestSongWins();
         testCancelPreparing();
@@ -163,6 +220,135 @@ public:
     }
 
 private:
+    static double millisecondsFor (const std::function<void()>& work)
+    {
+        const auto start = juce::Time::getMillisecondCounterHiRes();
+        work();
+        return juce::Time::getMillisecondCounterHiRes() - start;
+    }
+
+    void testPlayableBeforeTheOriginalIsChecked()
+    {
+        beginTest ("PlaybackController: a song plays while its original is still being checked, and A/B arrives "
+                   "without disturbing it");
+        Package package;
+        const auto song = package.open();
+        Rig rig;
+        StalledFile stalled (package.original);
+        rig.controller.setSong (song);
+        expect (rig.pumpUntilState (PlaybackState::ready, 5000), "playable with the original out of reach");
+        expect (stalled.waitUntilHit(), "the check is waiting for the original");
+        rig.queue.runQueued();
+
+        auto view = rig.controller.view();
+        expect (view.canPlay() && view.original.kind == OriginalAvailability::Kind::checking);
+        rig.controller.setLooping (true);
+        rig.controller.play();
+        auto rendered = renderOffline (rig.engine, 20000, 500);
+        rig.controller.setOriginalSelected (true);
+        expect (! rig.controller.view().originalSelected, "not selectable before it is verified");
+
+        stalled.release();
+        expect (rig.pumpUntilOriginalChecked());
+        view = rig.controller.view();
+        expect (view.original.isAvailable(), view.original.reason);
+        expect (view.state == PlaybackState::playing && view.looping && ! view.originalSelected);
+        expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()), (juce::int64) 20000);
+
+        const auto after = renderOffline (rig.engine, 20000, 500);
+        rendered.left.insert (rendered.left.end(), after.left.begin(), after.left.end());
+        bool continuous = true;
+
+        expectEquals (static_cast<int> (rendered.left.size()), 40000);
+
+        for (int i = 1000; i < static_cast<int> (rendered.left.size()) && continuous; ++i)
+            continuous = std::abs (rendered.left[static_cast<size_t> (i)] - mixture (i, 0)) < 1.0e-5f;
+
+        expect (continuous, "every sample is the next one of the stem mix");
+        expectEquals (rig.engine.getUnderrunCount(), 0);
+
+        rig.controller.setOriginalSelected (true);
+        expect (rig.controller.view().originalSelected && rig.engine.isPlaying(), "the first press works");
+    }
+
+    void testOriginalArrivesWhilePaused()
+    {
+        beginTest ("PlaybackController: an original verified while paused keeps the playhead, the loop and the pause");
+        Package package;
+        const auto song = package.open();
+        Rig rig;
+        StalledFile stalled (package.original);
+        rig.controller.setSong (song);
+        expect (rig.pumpUntilState (PlaybackState::ready, 5000));
+        rig.controller.setLooping (true);
+        rig.controller.seekToFraction (0.25);
+        const auto before = rig.engine.getPositionFrames();
+        stalled.release();
+        expect (rig.pumpUntilOriginalChecked());
+        const auto view = rig.controller.view();
+        expect (view.original.isAvailable() && view.state == PlaybackState::paused && view.looping);
+        expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()), static_cast<juce::int64> (before));
+    }
+
+    void testLeavingDuringTheCheck()
+    {
+        // Each way out runs while the original hangs, so waiting for the check would take for ever.
+        const auto leaving = [this] (const juce::String& how, const std::function<void (Rig&, Package&)>& leave)
+        {
+            beginTest ("PlaybackController: " + how
+                       + " during a stalled check returns at once, frees the package and "
+                         "applies nothing stale");
+            Package package;
+            const auto song = package.open();
+            auto rig = std::make_unique<Rig>();
+            StalledFile stalled (package.original);
+            rig->controller.setSong (song);
+            expect (rig->pumpUntilState (PlaybackState::ready, 5000));
+            expect (stalled.waitUntilHit());
+
+            const auto elapsed = millisecondsFor ([&] { leave (*rig, package); });
+            expect (elapsed < 1000.0, juce::String (elapsed) + " ms");
+            const auto removed = CacheStore (package.cacheDir, package.jobsDir).deleteEntry (package.key);
+            expect (removed.wasOk(), removed.getErrorMessage());
+
+            const auto before = rig->controller.view();
+            stalled.release();
+            expect (rig->queue.pumpUntil ([&] { return package.original.deleteFile(); }), "the check has ended");
+            rig->queue.runQueued();
+            const auto after = rig->controller.view();
+            expect (after.state == before.state && after.original.kind == before.original.kind);
+            expect (! rig->engine.hasOriginal());
+        };
+
+        Package next (0.5f);
+        leaving ("opening another song",
+                 [&] (Rig& rig, Package&)
+                 {
+                     rig.controller.setSong (next.open (false));
+                     expect (rig.pumpUntilState (PlaybackState::ready, 5000));
+                     expectEquals (rig.controller.loadedKey(), next.key);
+                 });
+        leaving ("closing the song", [] (Rig& rig, Package&) { rig.controller.setSong (std::nullopt); });
+        leaving ("releasing the song for deletion",
+                 [] (Rig& rig, Package& package) { rig.controller.releaseSong (package.key); });
+
+        beginTest ("PlaybackController: destroying the controller during a stalled check returns at once");
+        Package package;
+        const auto song = package.open();
+        DispatchQueue queue;
+        audio::PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        auto controller = std::make_unique<PlaybackController> (engine, nullptr, queue.dispatcher());
+        StalledFile stalled (package.original);
+        controller->setSong (song);
+        expect (queue.pumpUntil ([&] { return controller->view().canPlay(); }, 5000));
+        expect (stalled.waitUntilHit());
+        expect (millisecondsFor ([&] { controller.reset(); }) < 1000.0);
+        stalled.release();
+        expect (queue.pumpUntil ([&] { return package.original.deleteFile(); }), "the check has ended");
+        queue.runQueued(); // nothing queued may touch the controller that is gone
+    }
+
     void testOpenAndTransport()
     {
         beginTest ("PlaybackController: a song opens paused, plays, pauses, stops, seeks, loops and switches A/B");
@@ -173,6 +359,7 @@ private:
         rig.controller.setSong (package.open());
         expect (rig.controller.view().state == PlaybackState::preparing);
         expect (rig.pumpUntilState (PlaybackState::ready), "ready");
+        expect (rig.pumpUntilOriginalChecked());
         auto view = rig.controller.view();
         expect (rig.engine.isLoaded() && ! rig.engine.isPlaying(), "loaded, not playing");
         expect (view.original.isAvailable(), "the original was verified: " + view.original.reason);
@@ -235,6 +422,7 @@ private:
             Rig rig;
             rig.controller.setSong (song);
             expect (rig.pumpUntilState (PlaybackState::ready));
+            expect (rig.pumpUntilOriginalChecked());
             expect (rig.controller.view().original.kind == OriginalAvailability::Kind::unusable);
             expect (rig.controller.view().original.reason.isNotEmpty());
             expect (! rig.engine.hasOriginal());
@@ -251,6 +439,7 @@ private:
             Rig rig;
             rig.controller.setSong (package.open());
             expect (rig.pumpUntilState (PlaybackState::ready));
+            expect (rig.pumpUntilOriginalChecked());
             const auto original = rig.controller.view().original;
             expect (original.kind == OriginalAvailability::Kind::unusable);
             expect (original.reason.contains ("does not match"), original.reason);
@@ -274,6 +463,7 @@ private:
             Rig rig;
             rig.controller.setSong (package.open());
             expect (rig.pumpUntilState (PlaybackState::ready));
+            expect (rig.pumpUntilOriginalChecked());
             expect (rig.controller.view().original.reason.contains ("cached source content"));
             expect (! rig.engine.hasOriginal());
         }
@@ -293,6 +483,7 @@ private:
             song.entry.song->source.sizeBytes = identity.fingerprint.sizeBytes;
             rig.controller.setSong (song);
             expect (rig.pumpUntilState (PlaybackState::ready));
+            expect (rig.pumpUntilOriginalChecked());
             const auto original = rig.controller.view().original;
             expect (original.kind == OriginalAvailability::Kind::misaligned);
             expect (original.reason.contains ("250 samples"), original.reason);
@@ -460,6 +651,60 @@ private:
         rig.controller.setSong (std::nullopt);
         rig.controller.originalResolved (package.open());
         expect (rig.controller.view().state == PlaybackState::unloaded, "an answer for a closed song is ignored");
+
+        auto located = package.open();
+        rig.controller.setSong (located);
+        rig.controller.originalResolved (package.open (false));
+        expect (rig.controller.view().original.kind == OriginalAvailability::Kind::checking,
+                "an original that is known already wins over a late answer");
+    }
+
+    void testLateOriginalJoinsSeamlessly()
+    {
+        beginTest ("PlaybackController: an original found late while the song plays joins with no silent block and no "
+                   "position jump");
+        Package package;
+        auto pending = package.open (false);
+        pending.originalPending = true;
+        Rig rig;
+        rig.controller.setSong (pending);
+        expect (rig.pumpUntilState (PlaybackState::ready));
+        rig.controller.setLooping (true);
+        rig.controller.play();
+
+        Rendered rendered;
+        const auto play = [&] (int blocks)
+        {
+            for (int i = 0; i < blocks; ++i)
+            {
+                const auto block = renderOffline (rig.engine, 441, 441);
+                rendered.left.insert (rendered.left.end(), block.left.begin(), block.left.end());
+                rig.queue.runQueued();
+                expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()),
+                              static_cast<juce::int64> (rendered.size() % frames));
+            }
+        };
+
+        play (20);
+        rig.controller.originalResolved (package.open());
+
+        for (int i = 0; i < 2000 && ! rig.controller.view().original.isAvailable(); ++i)
+        {
+            play (1);
+            juce::Thread::sleep (5);
+        }
+
+        expect (rig.engine.hasOriginal());
+        play (100);
+        expect (rig.engine.isPlaying());
+        expectEquals (rig.engine.getUnderrunCount(), 0);
+        bool continuous = true;
+
+        for (std::int64_t i = 1000; i < rendered.size() && continuous; ++i)
+            if (const auto song = i % frames; song > 400 && song < frames - 400) // away from the loop seam
+                continuous = std::abs (rendered.left[static_cast<size_t> (i)] - mixture (song, 0)) < 1.0e-5f;
+
+        expect (continuous, "every sample is the next one of the stem mix");
     }
 
     void testWaitsForDevice()
