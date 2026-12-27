@@ -20,6 +20,11 @@ are in `docs/protocol.md`.
   thread by default), in order, and never after the owner is destroyed. The destructor terminates
   the process tree and joins, which takes milliseconds.
 - The audio thread never touches files, logging, the worker, or the cache.
+- `AsyncTask` and `AbandonableTask` jobs run on **task threads** (`runOnTaskThread`). A job starts at once
+  on an idle thread or a new one, so a job that hangs only holds its own thread. Up to 8 idle threads
+  are kept for later jobs, with no time limit, because NVIDIA's OpenGL driver leaks about 65 KB for every
+  thread that ends. A thread whose job leaves COM initialised, a thread name or another priority behind
+  is not reused. C++ `thread_local` values do carry over, so a job must not rely on fresh ones.
 
 ## Worker process model (`src/app/WorkerProcess.*`)
 
@@ -107,7 +112,7 @@ openEntry -> start the lookup -> wait at most 20 ms for it
                        -> later: onOriginalResolved, available or missing
 ```
 
-The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the thread, and
+The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the job, and
 its answer is dropped. Opening another song, closing the song, locating the original by hand and
 quitting all abandon it. `PlaybackController::originalResolved` checks an original that was found late
 in the background while the stems stay playable, then adds it at the current playhead without touching

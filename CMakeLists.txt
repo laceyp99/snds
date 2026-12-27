@@ -29,6 +29,8 @@ snds_target_sources(snds_core
     src/app/AppOptions.cpp
     src/app/AppOptions.h
     src/app/AsyncTask.h
+    src/app/TaskThreads.cpp
+    src/app/TaskThreads.h
     src/app/AudioService.cpp
     src/app/AudioService.h
     src/app/CacheStore.cpp
@@ -230,6 +232,7 @@ juce_add_console_app(snds_tests
 
 snds_target_sources(snds_tests
     tests/cpp/AppTests.cpp
+    tests/cpp/AsyncTaskTests.cpp
     tests/cpp/AudioCallbackAuditTests.cpp
     tests/cpp/ArtworkTests.cpp
     tests/cpp/CacheStoreTests.cpp
