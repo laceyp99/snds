@@ -1,6 +1,7 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
+#include "DspHeavy.h"
 #include "PlaybackTestKit.h"
 #include "SongFixtures.h"
 #include "TestHelpers.h"
@@ -212,6 +213,7 @@ public:
         testReloadKeepsPosition();
         testOriginalResolvedLate();
         testLateOriginalJoinsSeamlessly();
+        testRacingOriginals();
         testWaitsForDevice();
         testNewestSongWins();
         testCancelPreparing();
@@ -705,6 +707,155 @@ private:
                 continuous = std::abs (rendered.left[static_cast<size_t> (i)] - mixture (song, 0)) < 1.0e-5f;
 
         expect (continuous, "every sample is the next one of the stem mix");
+    }
+
+    /** Opens, closes, releases, locates and late answers in random order, while checks run or hang. Each time
+        it settles, only what was asked for last may count. */
+    void testRacingOriginals()
+    {
+        beginTest ("PlaybackController: late, cancelled and replaced originals racing song switches never leave a "
+                   "stale one");
+        const std::array<float, 3> gains { 1.0f, 0.5f, 0.25f };
+        Package first (gains[0]), second (gains[1]), edited (gains[2]);
+        const std::array<const Package*, 3> packages { &first, &second, &edited };
+        writeWav (edited.original, 2, frames, [] (std::int64_t f, int c) { return 0.3f * mixture (f, c); });
+
+        Rig rig;
+        auto& controller = rig.controller;
+        juce::Random random (39);
+        int current = -1; // the open song, whether its original was found, and whether that is known yet
+        bool found = false, pending = false;
+        int verified = 0;
+
+        for (int round = 0; round < workload (25, 400); ++round)
+        {
+            std::array<std::unique_ptr<StalledFile>, 3> stalled;
+
+            for (int action = 1 + random.nextInt (10); --action >= 0;)
+            {
+                const auto which = random.nextInt (3);
+                const auto& package = *packages[static_cast<size_t> (which)];
+                const auto opens = [&] (bool available, bool late, bool located)
+                {
+                    auto song = package.open (available);
+                    song.originalPending = late;
+                    song.originalJustLocated = located;
+                    controller.setSong (song);
+                    current = which;
+                    found = available;
+                    pending = late;
+                };
+
+                switch (random.nextInt (12))
+                {
+                    case 0:
+                    case 1:
+                        opens (true, false, false);
+                        break;
+                    case 2:
+                    case 3:
+                        opens (false, true, false);
+                        break;
+                    case 4:
+                        opens (false, false, false);
+                        break;
+                    case 5:
+                        opens (true, false, true);
+                        break;
+                    case 6:
+                    case 7:
+                    {
+                        const auto answer = random.nextInt (4) > 0;
+                        controller.originalResolved (package.open (answer)); // for this song, or a stale one
+
+                        if (pending && which == current)
+                        {
+                            found = answer;
+                            pending = false;
+                        }
+
+                        break;
+                    }
+                    case 8:
+                        if (random.nextBool())
+                            controller.setSong (std::nullopt);
+                        else if (current >= 0)
+                            controller.releaseSong (packages[static_cast<size_t> (current)]->key);
+
+                        current = -1;
+                        found = pending = false;
+                        break;
+                    case 9:
+                        if (stalled[static_cast<size_t> (which)] == nullptr)
+                            stalled[static_cast<size_t> (which)] = std::make_unique<StalledFile> (package.original);
+                        break;
+                    case 10:
+                        controller.play();
+                        controller.setOriginalSelected (true);
+                        renderOffline (rig.engine, 512, 512, false);
+                        break;
+                    default:
+                        juce::Thread::sleep (random.nextInt (40)); // let a check get somewhere
+                        break;
+                }
+
+                if (random.nextInt (3) == 0)
+                    rig.queue.runQueued();
+            }
+
+            for (auto& file : stalled)
+                file.reset();
+
+            if (pending)
+                controller.originalResolved (packages[static_cast<size_t> (current)]->open (found = random.nextBool()));
+
+            pending = false;
+            const auto where = "round " + juce::String (round);
+
+            if (current < 0)
+            {
+                rig.queue.runQueued();
+                expect (controller.view().state == PlaybackState::unloaded && ! rig.engine.isLoaded(), where);
+                continue;
+            }
+
+            expect (rig.queue.pumpUntil (
+                        [&]
+                        {
+                            const auto view = controller.view();
+                            return view.canSeek() && view.original.kind != OriginalAvailability::Kind::checking;
+                        }),
+                    where);
+            const bool usable = found && current != 2; // the third original no longer matches its song
+            expect (controller.view().original.isAvailable() == usable && rig.engine.hasOriginal() == usable, where);
+            expectEquals (controller.loadedKey(), packages[static_cast<size_t> (current)]->key);
+
+            // What sounds is this song, from the frame asked for, in both mixes.
+            for (const bool original : { false, true })
+            {
+                if (original && ! usable)
+                    continue;
+
+                controller.stop();
+                renderOffline (rig.engine, 2048, 512);
+                controller.setOriginalSelected (original);
+                controller.play();
+                const auto rendered = renderOffline (rig.engine, 6000, 512);
+                bool right = ! rendered.timedOut;
+
+                for (int i = rampFrames (rate); i < 6000 && right; ++i)
+                    right = std::abs (rendered.left[static_cast<size_t> (i)]
+                                      - gains[static_cast<size_t> (current)] * mixture (i, 0))
+                          < 1.0e-5f;
+
+                expect (right, where + (original ? ": the original" : ": the stem mix"));
+                ++verified;
+            }
+
+            controller.pause();
+        }
+
+        expect (verified > 20);
     }
 
     void testWaitsForDevice()
