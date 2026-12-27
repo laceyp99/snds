@@ -1810,6 +1810,41 @@ private:
             }
         }
 
+        beginTest ("OriginalAB: a reader that opens its file by itself is kept after a failed read");
+        {
+            struct SelfOpening final : juce::AudioFormatReader
+            {
+                SelfOpening()
+                    : AudioFormatReader (nullptr, "test")
+                {
+                    sampleRate = rate;
+                    bitsPerSample = 32;
+                    lengthInSamples = 1000;
+                    numChannels = 2;
+                    usesFloatingPointData = true;
+                }
+
+                bool readSamples (int* const*, int, int, juce::int64, int) override { return ++reads > 1; }
+
+                int reads = 0;
+            };
+
+            int reopened = 0;
+            ReaderFrameSource source (std::make_unique<SelfOpening>(),
+                                      0,
+                                      -1,
+                                      [&]
+                                      {
+                                          ++reopened;
+                                          return std::make_unique<SelfOpening>();
+                                      });
+            std::vector<float> left (10), right (10);
+            float* channels[2] = { left.data(), right.data() };
+            expect (! source.read (0, channels, 10));
+            expect (source.read (10, channels, 10));
+            expectEquals (reopened, 0);
+        }
+
         beginTest ("OriginalAB: an original that cannot be read while it is checked is not blamed on the stems");
         auto stems = makeMarkerSources (rate, rate);
         SharedSource away (rate, std::make_shared<std::atomic<Share>> (Share::failing));

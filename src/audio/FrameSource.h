@@ -69,7 +69,8 @@ std::unique_ptr<juce::AudioFormatReader> openCheckedReader (const juce::File& fi
 
     With a reader from openCheckedReader(), read() also returns false for data that is missing.
     `reopen` gives a new reader of the same file, for the read after a failed one: a handle to a share that
-    went away stays dead, and JUCE's MP3 decoder is out of place after a gap.
+    went away stays dead, and JUCE's MP3 decoder is out of place after a gap. It is not used for a reader
+    whose `input` is null: that one has to recover by itself.
 */
 class ReaderFrameSource final : public FrameSource
 {

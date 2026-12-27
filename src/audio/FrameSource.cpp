@@ -82,7 +82,8 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
     const auto count = static_cast<int> (last - first);
     float* targets[2] = { destination[0] + offset, destination[1] + offset };
 
-    if (lastReadFailed && reopen != nullptr)
+    // A reader with no stream of its own opens its file by itself, and is not to be replaced.
+    if (lastReadFailed && reopen != nullptr && reader->input != nullptr)
     {
         auto fresh = reopen();
 
