@@ -91,6 +91,11 @@ importSong -> validate + read embedded art (AsyncTask) -> fingerprint (Fingerpri
 The artwork question comes after the cache lookup, not before: a song that is already prepared
 needs no new artwork and opens straight away.
 
+`ArtworkConfirmationPanel` decodes the detected cover with an `ArtworkLoader` and reads a chosen file on
+an `AbandonableTask`, since that file can be on a share that does not answer. **Use this** is enabled once
+the cover is decoded. Any decision, a question about another song and hiding the panel (the import was
+cancelled) drop what is still being read, so a late picture never reaches the wrong song.
+
 Opening a package never needs the original. `OpenSong::originalAvailable` is true if the original
 is found (the file just imported, a remembered location, or `source.path`) and still has the
 recorded size; otherwise the song opens with the stems usable, Original A/B marked unavailable,

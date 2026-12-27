@@ -1,15 +1,20 @@
 #include "ui/ArtworkConfirmationPanel.h"
 #include "ui/Theme.h"
 
+#include <utility>
+
 namespace snds
 {
 namespace
 {
 constexpr int padding = 16;
 constexpr int previewSize = 220;
+constexpr int maxWaitMs = 20; // for a chosen file: one on a normal disk is usually read by then
 } // namespace
 
-ArtworkConfirmationPanel::ArtworkConfirmationPanel()
+ArtworkConfirmationPanel::ArtworkConfirmationPanel (Dispatcher dispatcherToUse)
+    : dispatcher (std::move (dispatcherToUse)),
+      previewLoader (dispatcher)
 {
     heading.setFont (juce::FontOptions (18.0f, juce::Font::bold));
     message.setFont (juce::FontOptions (14.0f));
@@ -30,31 +35,63 @@ void ArtworkConfirmationPanel::show (const juce::String& songName,
                                      const juce::String& seed,
                                      std::optional<ImageData> detectedArtwork)
 {
+    dropPending();
+    nameText = songName;
     seedText = seed;
-    detected = std::move (detectedArtwork);
     preview = {};
+    detected = detectedArtwork ? std::make_shared<const ImageData> (std::move (*detectedArtwork)) : nullptr;
 
-    if (detected)
-        preview = decodeArtwork (detected->bytes.getData(), detected->bytes.getSize());
+    if (detected == nullptr)
+        return previewDecoded ({});
 
-    if (! preview.isValid())
-        detected.reset(); // bytes that do not decode are as good as none
+    heading.setText ("Artwork found in " + nameText, juce::dontSendNotification);
+    showMessage ("Loading the picture...");
+    useThisButton.setVisible (true);
+    useThisButton.setEnabled (false); // until it is known to be a picture
+    resized();
+    repaint();
 
-    if (detected)
+    previewLoader.load ([picture = detected]
+                        { return fitForDisplay (decodeArtwork (picture->bytes.getData(), picture->bytes.getSize())); },
+                        [this] (const juce::Image& image) { previewDecoded (image); });
+}
+
+void ArtworkConfirmationPanel::previewDecoded (const juce::Image& image)
+{
+    preview = image;
+
+    if (preview.isValid())
     {
-        heading.setText ("Artwork found in " + songName, juce::dontSendNotification);
-        showMessage ("Use this picture, pick another image, or use the default artwork.");
+        // A chosen file that is being read, or could not be, has more to say.
+        if (chosenFile == nullptr)
+            showMessage ("Use this picture, pick another image, or use the default artwork.");
     }
     else
     {
+        detected.reset(); // bytes that do not decode are as good as none
         preview = makeFallbackArtwork (seedText, previewSize);
-        heading.setText ("No artwork found in " + songName, juce::dontSendNotification);
-        showMessage ("You can choose an image or use the default artwork shown here.");
+        heading.setText ("No artwork found in " + nameText, juce::dontSendNotification);
+
+        if (chosenFile == nullptr)
+            showMessage ("You can choose an image or use the default artwork shown here.");
     }
 
-    useThisButton.setVisible (detected.has_value());
+    useThisButton.setVisible (detected != nullptr);
+    useThisButton.setEnabled (detected != nullptr);
     resized();
     repaint();
+}
+
+void ArtworkConfirmationPanel::dropPending()
+{
+    previewLoader.cancel();
+    chosenFile.reset();
+}
+
+void ArtworkConfirmationPanel::visibilityChanged()
+{
+    if (! isVisible())
+        dropPending(); // decided, or the import was cancelled
 }
 
 void ArtworkConfirmationPanel::paint (juce::Graphics& g)
@@ -93,6 +130,8 @@ void ArtworkConfirmationPanel::showMessage (const juce::String& text)
 
 void ArtworkConfirmationPanel::decide (ArtworkChoice choice)
 {
+    dropPending();
+
     if (onChosen != nullptr)
         onChosen (std::move (choice));
 }
@@ -119,12 +158,36 @@ void ArtworkConfirmationPanel::chooseImage()
             if (safe == nullptr || fc.getResult() == juce::File())
                 return; // cancelled: keep the panel as it is
 
-            juce::String error;
-
-            if (auto choice = loadArtworkFile (fc.getResult(), error))
-                safe->decide (std::move (*choice));
-            else
-                safe->showMessage (error);
+            safe->chooseFile (fc.getResult());
         });
+}
+
+void ArtworkConfirmationPanel::chooseFile (const juce::File& file)
+{
+    showMessage ("Reading " + file.getFileName() + "...");
+
+    // Abandonable: a share that does not answer can take 21 seconds, and nothing should wait for it.
+    chosenFile = std::make_unique<AbandonableTask<ChosenFile>> (
+        dispatcher,
+        [read = readArtwork, file]
+        {
+            ChosenFile result;
+            result.choice = read (file, result.error);
+            return result;
+        },
+        [this] (ChosenFile result) { chosenFileRead (std::move (result)); });
+
+    if (auto result = chosenFile->waitBriefly (maxWaitMs))
+        chosenFileRead (std::move (*result));
+}
+
+void ArtworkConfirmationPanel::chosenFileRead (ChosenFile result)
+{
+    chosenFile.reset();
+
+    if (result.choice)
+        decide (std::move (*result.choice));
+    else
+        showMessage (result.error);
 }
 } // namespace snds
