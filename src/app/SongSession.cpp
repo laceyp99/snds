@@ -546,11 +546,15 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
                              result.stderrTail);
             }
 
+            // Reused stems were copied: naming a processor would claim work that did not happen.
+            const auto* done = result.terminalEvent ? std::get_if<ResultEvent> (&*result.terminalEvent) : nullptr;
+            const bool reused = done != nullptr && static_cast<bool> (done->summary["reused"]);
+
             releaseJob (true);
-            openEntry (
-                *entry,
-                ctx.source,
-                std::make_pair ((juce::Time::getMillisecondCounterHiRes() - ctx.startedMs) / 1000.0, ctx.device));
+            openEntry (*entry,
+                       ctx.source,
+                       std::make_pair ((juce::Time::getMillisecondCounterHiRes() - ctx.startedMs) / 1000.0,
+                                       reused ? juce::String() : ctx.device));
             return;
         }
 

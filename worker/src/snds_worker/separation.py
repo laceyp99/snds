@@ -27,6 +27,7 @@ MODEL_RATE = 44_100
 STEMS = ("drums", "bass", "other", "vocals")
 SILENCE_STD = 1e-8
 OVERLAP = 0.25
+SHIFTS = 0
 
 Progress = Callable[[float], None]
 
@@ -209,7 +210,7 @@ class DemucsSeparator:
                 self._model,
                 ((wav - mean) / std)[None],
                 device=self._device,
-                shifts=0,
+                shifts=SHIFTS,
                 split=True,
                 overlap=OVERLAP,
                 progress=False,

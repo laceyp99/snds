@@ -201,6 +201,11 @@ Prepared songs reopen without running separation again. Source identity and alig
 run in the background; their time depends on the original's size and storage speed. Songs live in
 `%LOCALAPPDATA%\snds\cache`. Nothing is removed unless you remove it.
 
+If you edit only the tags or the artwork of a song and import it again, it becomes a second entry in
+the cache, but SNDS copies the finished stems instead of separating again. A tempo you set on the
+first entry is copied too. This works for songs prepared since this feature was added, if a tempo was
+detected. Each entry uses its full disk space and can be deleted on its own.
+
 **Song cache...** lists every folder in the cache: playable songs (length, size, prepared date),
 entries made by another SNDS version, and damaged ones, each with the reason. The summary shows
 how many songs there are and how much disk space they use.

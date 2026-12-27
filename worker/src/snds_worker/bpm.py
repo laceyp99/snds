@@ -25,6 +25,19 @@ log = logging.getLogger(__name__)
 ANALYZER_NAME = "beat_this"
 
 
+def analyzer_entry() -> dict[str, str]:
+    """The `bpm.analyzer` object this build writes."""
+    try:
+        version = metadata.version("beat-this")
+    except metadata.PackageNotFoundError:
+        version = "unknown"
+    return {
+        "name": ANALYZER_NAME,
+        "version": version,
+        "checkpointSha256": model.BEAT_MODEL_SHA256,
+    }
+
+
 @dataclass
 class BpmOutcome:
     value: float | None
@@ -35,21 +48,13 @@ class BpmOutcome:
 
     def to_json(self) -> dict[str, Any]:
         """The `bpm` object of song.json (the user override is added by the app, never here)."""
-        try:
-            version = metadata.version("beat-this")
-        except metadata.PackageNotFoundError:
-            version = "unknown"
         return {
             "value": self.value,
             "confidence": self.confidence,
             "beats": self.beats,
             "alternatives": list(self.alternatives),
             "error": self.error,
-            "analyzer": {
-                "name": ANALYZER_NAME,
-                "version": version,
-                "checkpointSha256": model.BEAT_MODEL_SHA256,
-            },
+            "analyzer": analyzer_entry(),
             "userOverride": None,
         }
 

@@ -56,6 +56,7 @@ public:
 
         runProgressHelpers();
         runImportFlow();
+        runReusedStems();
         runCacheHit();
         runFailures();
         runCancellation();
@@ -221,6 +222,22 @@ private:
         expect (rig.cache.listPlayableEntries().size() == 1);
         expect (rig.session->status().justPrepared, "a fresh preparation announces itself");
         expect (rig.session->status().detail.contains ("Prepared in"), rig.session->status().detail);
+    }
+
+    void runReusedStems()
+    {
+        beginTest ("Reused stems open as a new song without claiming a separation");
+        Rig rig (*this, "publish-reused");
+        expect (rig.importAndPrepare (writeWav (workRoot.child ("music\\retagged.wav"), 350.0)));
+
+        expectEquals (rig.opens, 1);
+        const auto& status = rig.session->status();
+        expect (status.justPrepared);
+        expect (status.detail.contains ("Prepared in"), status.detail);
+        expect (! status.detail.contains ("GPU") && ! status.detail.contains ("CPU"), status.detail);
+
+        for (const auto& seen : rig.history)
+            expect (! seen.stage.startsWith ("Separating"), seen.stage);
     }
 
     void runCacheHit()

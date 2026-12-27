@@ -88,6 +88,11 @@ importSong -> validate + read embedded art (AsyncTask) -> fingerprint (Fingerpri
        crash/protocol  -> failure with stderr tail; jobs\<id> kept
 ```
 
+When a file has a new cache key but the audio of a finished entry (its tags or artwork were edited),
+the worker copies that entry's stems instead of separating (`worker/src/snds_worker/reuse.py`, rules
+in [protocol.md](protocol.md) section 3.5). The session sees a normal job that ends early; it only
+leaves the processor out of "Prepared in ...", because nothing was separated.
+
 The artwork question comes after the cache lookup, not before: a song that is already prepared
 needs no new artwork and opens straight away.
 

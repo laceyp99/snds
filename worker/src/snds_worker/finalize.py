@@ -88,12 +88,18 @@ def build_metadata(job: PreparedJob, artwork: dict[str, Any]) -> dict[str, Any]:
             entry["sha256"] = hashlib.file_digest(file, "sha256").hexdigest()
             entry["sizeBytes"] = os.fstat(file.fileno()).st_size
         stems[name] = entry
-    try:
-        import torch
-
-        torch_version = str(torch.__version__)
-    except ImportError:  # pragma: no cover - the worker cannot run without torch
-        torch_version = "unknown"
+    if job.reused is not None:
+        # The tempo (with the user's correction) and the origin of the stems belong to the audio.
+        bpm = job.reused.metadata["bpm"]
+        worker = job.reused.metadata["worker"]
+    else:
+        bpm = job.bpm.to_json() if job.bpm is not None else _no_bpm()
+        worker = {
+            "version": _worker_version(),
+            "protocol": PROTOCOL_VERSION,
+            "torch": _torch_version(),
+            "device": job.device,
+        }
 
     return schema.build_song_metadata(
         source={
@@ -106,18 +112,23 @@ def build_metadata(job: PreparedJob, artwork: dict[str, Any]) -> dict[str, Any]:
             "channels": source.channels,
             "frames": source.frames,
             "durationSeconds": source.duration_seconds,
+            "audioSha256": job.audio_sha256,
         },
         stems=stems,
-        bpm=job.bpm.to_json() if job.bpm is not None else _no_bpm(),
-        worker={
-            "version": _worker_version(),
-            "protocol": PROTOCOL_VERSION,
-            "torch": torch_version,
-            "device": job.device,
-        },
+        bpm=bpm,
+        worker=worker,
         prepared_at=datetime.now(UTC).strftime("%Y-%m-%dT%H:%M:%SZ"),
         artwork=artwork,
     )
+
+
+def _torch_version() -> str:
+    try:
+        import torch
+
+        return str(torch.__version__)
+    except ImportError:  # pragma: no cover - the worker cannot run without torch
+        return "unknown"
 
 
 def _worker_version() -> str:
@@ -234,6 +245,7 @@ def finalize_package(job: PreparedJob, token: CancelToken) -> dict[str, Any]:
         checkpoint("artwork_moved")
 
         for stem in job.stems.values():
+            token.raise_if_cancelled()  # a slow disk can take seconds per stem
             _fsync(stem.path)
         if artwork["file"]:
             _fsync(package / artwork["file"])
@@ -265,7 +277,8 @@ def finalize_package(job: PreparedJob, token: CancelToken) -> dict[str, Any]:
 
     if published:
         log.info("Published %s", cache_dir)
-        return summary_from(metadata, key, elapsed)
+        summary = summary_from(metadata, key, elapsed)
+        return {**summary, "reused": True} if job.reused is not None else summary
 
     return _adopt_existing(cache_dir, key, package, elapsed)
 

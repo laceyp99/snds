@@ -10,7 +10,7 @@ import re
 from collections.abc import Mapping
 from typing import Any
 
-from snds_worker import model
+from snds_worker import model, separation
 from snds_worker.protocol import PROTOCOL_VERSION
 
 CACHE_SCHEMA = 1
@@ -36,6 +36,17 @@ def stem_file_name(stem: str) -> str:
     return f"{stem}.wav"
 
 
+def model_entry() -> dict[str, Any]:
+    """The `model` object this build writes: what the stems were separated with."""
+    return {
+        "name": model.MODEL_NAME,
+        "signature": model.MODEL_SIGNATURE,
+        "file": model.MODEL_FILENAME,
+        "sha256": model.MODEL_SHA256,
+        "settings": {"overlap": separation.OVERLAP, "shifts": separation.SHIFTS},
+    }
+
+
 def build_song_metadata(
     *,
     source: dict[str, Any],
@@ -52,13 +63,7 @@ def build_song_metadata(
         "status": STATUS_COMPLETE,
         "source": source,
         "stems": stems,
-        "model": model_info
-        or {
-            "name": model.MODEL_NAME,
-            "signature": model.MODEL_SIGNATURE,
-            "file": model.MODEL_FILENAME,
-            "sha256": model.MODEL_SHA256,
-        },
+        "model": model_info or model_entry(),
         "bpm": bpm,
         "artwork": artwork or {"file": None, "origin": "fallback"},
         "worker": worker,

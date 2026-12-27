@@ -165,6 +165,8 @@ whether repeating the same request could succeed; `suggestedAction` is a hint, o
 `result.summary` is a small object for the UI so it need not reopen `song.json`:
 `{"key","durationSeconds","sampleRate","bpm","bpmConfidence","device","elapsedSeconds"}`
 (additive; the authoritative data is `song.json`). `bpm` is `null` when detection failed.
+`"reused": true` is added when finished stems were reused (section 3.5); `device` is then where
+those stems were separated.
 
 ### 3.3 Ordering rules
 
@@ -172,7 +174,8 @@ whether repeating the same request could succeed; `suggestedAction` is a hint, o
    or 11.
 2. Otherwise `accepted` is the first event.
 3. `stage` events appear in the fixed order, each at most once. A stage may be skipped only by
-   ending the job; stages are never repeated or reordered.
+   ending the job (also with an early `result`, when stems are reused during `decoding`); stages
+   are never repeated or reordered.
 4. `progress` for stage S appears only after `stage` S and before the next `stage`.
 5. **Exactly one terminal event** (`result`, `failure`, or `cancelled`) is written, it is the last
    line, and nothing is written after it. The exit code must agree with it (section 3.4).
@@ -219,6 +222,27 @@ Implementation: `worker/src/snds_worker/{prepare,pipeline,decode,separation,norm
   is `source_unsupported` with an actionable message; unreadable or inconsistent audio (NaN or
   infinite samples, no frames, an MP3 whose decode is shorter than its MPEG frame count) is
   `decode_failed`. The source file is only ever opened for reading.
+- **Reusing stems (still in `decoding`).** The worker hashes the decoded audio (`audioSha256`,
+  section 5) and looks in the folder of `cacheDir` for a finished entry with the same hash, for
+  example the same song with other tags or artwork. The entry must classify as complete, have this
+  build's `model` object (checkpoint and settings) and tempo analyzer, a detected tempo, and a
+  checksum for every stem. Its stems are copied into `jobDir\package`, compared with those
+  checksums, and must pass everything `validating` checks against the newly decoded source. The
+  package is then published as in section 5.3 and the job ends with `result`; no later stage is
+  reported because none ran.
+  - The new entry has its own `source` and `artwork`. `bpm` (with `userOverride`) and `worker` are
+    taken over: the tempo and its correction belong to the audio, and `worker` says what made the
+    stems. `preparedAt` is new.
+  - The device is not compared. CPU and CUDA stems differ slightly (47 to 64 dB below the mix in
+    one measured song), and importing an unchanged file already opens its entry whichever device
+    made it.
+  - The search compares the size of one stem file per entry, which gives the length of its song, and
+    reads `song.json` only for songs of the same length. It opens no stem.
+  - Stems are copied, not hard-linked: with links, damage to one entry would damage both, and the
+    size shown for each entry would count the same bytes twice. The disk space needed is that of a
+    separation.
+  - Anything else (no match, a difference, damage, a file that disappears) continues with
+    `separating`. Only a full disk ends the job, as `disk_full`. The matching entry is never changed.
 - **`separating`.** Loads the pinned htdemucs checkpoint from `SNDS_HOME\models\htdemucs`
   after verifying its size and SHA-256 (`model_missing` + `fetch_model` otherwise; nothing is
   downloaded at job time), resamples the source to 44.1 kHz stereo (mono is duplicated), and runs
@@ -293,7 +317,7 @@ change or clipping (peaks above 1.0 are preserved and recorded). See
     "fileName": "song.wav", "path": "C:\\Music\\song.wav",
     "sizeBytes": 31457280, "sha256": "<hex>",
     "container": "wav", "sampleRate": 44100, "channels": 2,
-    "frames": 441000, "durationSeconds": 10.0
+    "frames": 441000, "durationSeconds": 10.0, "audioSha256": "<hex>"
   },
   "stems": {
     "drums":  {"file": "drums.wav",  "frames": 441000, "sampleRate": 44100, "channels": 2, "sampleFormat": "float32", "peak": 0.91},
@@ -301,7 +325,8 @@ change or clipping (peaks above 1.0 are preserved and recorded). See
     "other":  {"file": "other.wav",  "...": "same shape"},
     "vocals": {"file": "vocals.wav", "...": "same shape"}
   },
-  "model": {"name": "htdemucs", "signature": "955717e8", "file": "955717e8-8726e21a.th", "sha256": "<hex>"},
+  "model": {"name": "htdemucs", "signature": "955717e8", "file": "955717e8-8726e21a.th", "sha256": "<hex>",
+            "settings": {"overlap": 0.25, "shifts": 0}},
   "bpm": {
     "value": 120.0, "confidence": 0.8, "beats": 20, "alternatives": [60.0, 240.0], "error": null,
     "analyzer": {"name": "beat_this", "version": "1.1.0", "checkpointSha256": "<hex>"},
@@ -335,6 +360,13 @@ integer) for each stem. These optional fields must appear together. Older entrie
 remain playable. The explicit cache Verify action checks headers and finite samples, then these
 hashes and sizes when available; it reports limited verification for older entries. Normal cache
 listing does not scan audio content.
+
+New preparations also record `source.audioSha256` and `model.settings`, both optional. The first is
+the SHA-256 of the ASCII line `<sampleRate> <channels> <frames>\n` followed by the decoded samples
+(interleaved little-endian float32). The second holds the separation settings that shape the stems;
+a change to them must change this object. They only serve to find reusable stems and do not affect
+loading. Older entries without them stay playable, are never rewritten, and are never matched: such
+a song is separated once more after a tag edit, and its new entry has the fields.
 
 ### 5.1 Load classification
 

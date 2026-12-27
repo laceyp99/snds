@@ -25,7 +25,8 @@ the behavior differs from what is written here.
 - **The original file is not copied.** SNDS keeps the path, size and content hash. If the file
   moves, **Stem Mix** still plays from the cache, the **A | B** switch is
   greyed out, and **Locate Original...** restores it, but only for the same file (same size and hash). If you edit the file,
-  SNDS treats it as a new song and prepares it again.
+  SNDS treats it as a new song and prepares it again; if only the tags or artwork changed, it reuses
+  the finished stems.
 - **MP3 timing.** MP3 encoders add a short silence at the start. SNDS removes it, using the
   encoder-delay tag (the Xing/LAME header), when it lines **Original** up with the stems, and
   then measures the result. If the original does not line up exactly (for example an MP3 with no

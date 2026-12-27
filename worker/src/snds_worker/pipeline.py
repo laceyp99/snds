@@ -27,6 +27,7 @@ from snds_worker.errors import JobCancelled, JobFailure
 from snds_worker.finalize import finalize_package
 from snds_worker.jobs_protocol import EventWriter, PrepareRequest
 from snds_worker.normalize import WrittenStem
+from snds_worker.reuse import ReusedPackage, reuse_stems
 from snds_worker.separation import STEMS, SeparatorFactory
 from snds_worker.validate import ValidationReport
 
@@ -50,6 +51,8 @@ class PreparedJob:
     package_dir: Path
     stems: dict[str, WrittenStem]
     validation: ValidationReport
+    audio_sha256: str
+    reused: ReusedPackage | None = None  # set when the stems were copied, not separated
     bpm: bpm_module.BpmOutcome | None = None
     timings: dict[str, float] = field(default_factory=dict)
     started_at: float = 0.0
@@ -230,9 +233,41 @@ def _run_stages(
         scaled(reporter, 0.0, decode.HASH_SHARE),
     )
     source = decode.decode_source(source_path, token, scaled(reporter, decode.HASH_SHARE, 1.0))
+    audio_sha256 = decode.audio_sha256(source, token)
     end("decoding", reporter)
 
     package_dir = Path(request.job_dir) / PACKAGE_DIR
+
+    # The same audio in a changed file: this ends the job here, without the remaining stages.
+    reused = reuse_stems(Path(request.cache_dir).parent, source, audio_sha256, package_dir, token)
+    if reused is not None:
+        job = PreparedJob(
+            request=request,
+            device=device,
+            source=source,
+            package_dir=package_dir,
+            stems={
+                stem.name: WrittenStem(
+                    name=stem.name,
+                    path=package_dir / stem.file,
+                    frames=stem.frames,
+                    sample_rate=stem.sample_rate,
+                    peak=stem.peak,
+                    padded_frames=0,
+                    trimmed_frames=0,
+                )
+                for stem in reused.validation.stems.values()
+            },
+            validation=reused.validation,
+            audio_sha256=audio_sha256,
+            reused=reused,
+            timings=timings,
+            started_at=started,
+        )
+        summary = finalize(job, token)
+        log.info("Job %s reused stems in %.1f s", request.job_id, time.monotonic() - started)
+        return jobs_protocol.result(request.cache_dir, summary)
+
     stems: dict[str, WrittenStem] = {}
     try:
         # 2. separating
@@ -287,6 +322,7 @@ def _run_stages(
         package_dir=package_dir,
         stems=stems,
         validation=report,
+        audio_sha256=audio_sha256,
         bpm=outcome,
         timings=timings,
         started_at=started,

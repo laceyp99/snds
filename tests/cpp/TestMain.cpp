@@ -172,8 +172,14 @@ int runFakePublish (const std::string& request, const std::string& mode)
     emit (R"({"protocol":1,"type":"accepted","jobId":")" + parsed["jobId"].toString().toStdString() + R"(","device":")"
           + device + R"("})");
     emit (stageEvent ("decoding", 1));
-    emit (stageEvent ("separating", 2));
-    emit (progressEvent ("separating", 0.3));
+
+    const bool reused = mode == "publish-reused"; // ends in "decoding", like the real worker
+
+    if (! reused)
+    {
+        emit (stageEvent ("separating", 2));
+        emit (progressEvent ("separating", 0.3));
+    }
 
     if (mode == "cuda-fail")
     {
@@ -198,11 +204,14 @@ int runFakePublish (const std::string& request, const std::string& mode)
         return 13;
     }
 
-    juce::Thread::sleep (150);
-    emit (stageEvent ("normalizing", 3));
-    emit (stageEvent ("analyzing_bpm", 4));
-    emit (stageEvent ("validating", 5));
-    emit (stageEvent ("finalizing", 6));
+    if (! reused)
+    {
+        juce::Thread::sleep (150);
+        emit (stageEvent ("normalizing", 3));
+        emit (stageEvent ("analyzing_bpm", 4));
+        emit (stageEvent ("validating", 5));
+        emit (stageEvent ("finalizing", 6));
+    }
 
     snds::test::SongFixture fixture;
     fixture.sha256 = source["sha256"].toString();
@@ -221,7 +230,8 @@ int runFakePublish (const std::string& request, const std::string& mode)
     for (const auto& file : jobDir.findChildFiles (juce::File::findFiles, false))
         file.deleteFile();
 
-    emit (resultEvent);
+    emit (reused ? R"({"protocol":1,"type":"result","cacheDir":"C:\\cache\\key","summary":{"bpm":120,"reused":true}})"
+                 : resultEvent);
     return 0;
 }
 
@@ -240,7 +250,8 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "publish" || mode == "cuda-fail" || mode == "disk-full" || mode == "conflict")
+    if (mode == "publish" || mode == "publish-reused" || mode == "cuda-fail" || mode == "disk-full"
+        || mode == "conflict")
         return runFakePublish (request, mode);
 
     if (mode == "fail")

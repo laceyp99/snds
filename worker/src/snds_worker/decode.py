@@ -222,6 +222,15 @@ def inspect_source(path: Path) -> tuple[str, Any]:
     return container, info
 
 
+def audio_sha256(source: DecodedSource, token: CancelToken) -> str:
+    """Identifies the decoded audio: rate, channels and every sample, but not tags or container."""
+    digest = hashlib.sha256(f"{source.sample_rate} {source.channels} {source.frames}\n".encode())
+    for start in range(0, source.frames, _READ_FRAMES):
+        token.raise_if_cancelled()
+        digest.update(memoryview(source.audio[start : start + _READ_FRAMES]).cast("B"))
+    return digest.hexdigest()
+
+
 def decode_source(path: Path, token: CancelToken, progress: Progress) -> DecodedSource:
     """Decodes the whole file to float32 (frames, channels). Raises JobFailure on any problem."""
     container, info = inspect_source(path)
