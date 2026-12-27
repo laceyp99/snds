@@ -443,6 +443,10 @@ private:
             PlaybackController player (engine, nullptr, rig.queue.dispatcher());
             player.setSong (opened);
             expect (rig.queue.pumpUntil ([&] { return player.view().state != PlaybackState::preparing; }, 60000));
+            // The original may still be being checked when the song is ready; until then there is no reason.
+            expect (rig.queue.pumpUntil (
+                [&] { return player.view().original.isAvailable() || player.view().original.reason.isNotEmpty(); },
+                60000));
             expect (player.view().original.isAvailable(), "A/B: " + player.view().original.reason);
             logMessage ("A/B: " + logger.lastLineContaining ("correlation"));
             player.play();
