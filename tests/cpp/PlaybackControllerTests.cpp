@@ -157,6 +157,7 @@ public:
         testOriginalResolvedLate();
         testWaitsForDevice();
         testNewestSongWins();
+        testLateAnswersInAnyOrder();
         testCancelPreparing();
         testDescriptions();
         testOptions();
@@ -481,6 +482,52 @@ private:
         expect (controller.view().state == PlaybackState::ready);
         expect (engine.isLoaded() && engine.hasOriginal());
         expectEquals (engine.getDeviceSampleRate(), 48000.0);
+    }
+
+    void testLateAnswersInAnyOrder()
+    {
+        beginTest ("PlaybackController: late answers, repeated or for other songs, never disturb what is open");
+        Package first, second (0.8f);
+        const Package* const packages[] { &first, &second };
+        Rig rig;
+        juce::Random random (20261227);
+        const Package* open = nullptr;
+        const auto rounds = juce::SystemStats::getEnvironmentVariable ("SNDS_HEAVY_TESTS", {}) == "1" ? 1000 : 60;
+
+        const auto pendingSong = [] (const Package& package)
+        {
+            auto song = package.open (false);
+            song.originalPending = true;
+            return song;
+        };
+
+        for (int i = 0; i < rounds; ++i)
+        {
+            const auto& package = *packages[random.nextInt (2)];
+            const auto action = random.nextInt (8);
+
+            if (action < 2)
+                rig.controller.setSong (pendingSong (*(open = &package)));
+            else if (action < 3)
+                rig.controller.setSong ((open = nullptr, std::nullopt));
+            else if (action < 6)
+                rig.controller.originalResolved (package.open (random.nextInt (4) > 0));
+            else if (action < 7)
+                rig.controller.play();
+            else
+                rig.queue.pumpUntil ([] { return false; }, random.nextInt (30));
+
+            rig.queue.runQueued();
+            expect (rig.controller.loadedKey() == (open != nullptr ? open->key : juce::String()));
+        }
+
+        rig.controller.setSong (pendingSong (first));
+        rig.controller.originalResolved (second.open());
+        rig.controller.originalResolved (first.open());
+        rig.controller.originalResolved (first.open());
+        expect (rig.queue.pumpUntil ([&] { return rig.controller.view().original.isAvailable(); }));
+        expect (rig.controller.view().canPlay() && rig.engine.hasOriginal());
+        expectEquals (rig.controller.loadedKey(), first.key);
     }
 
     void testNewestSongWins()
