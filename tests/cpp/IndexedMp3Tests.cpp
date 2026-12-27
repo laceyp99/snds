@@ -433,9 +433,13 @@ private:
         const auto firstHalf = join (slice (frames, 0, 40));
         const auto secondHalf = join (slice (frames, 40, 80));
 
-        beginTest ("IndexedMp3: audio that does not start where expected is left to JUCE");
+        beginTest ("IndexedMp3: audio that does not start where expected, or hardly at all, is left to JUCE");
         expectFallbackAfter (text ("junk before the audio") + audio, 0, "leading junk");
         expectFallbackAfter (id3v2 (500, true) + audio, 0, "ID3v2 footer");
+
+        auto scrap = join (slice (fixtureFrames ("tone-stereo-44100.mp3"), 0, 2));
+        scrap.resize (scrap.size() - 100);
+        expectFallbackAfter (scrap, 0, "a tag and part of a frame");
 
         beginTest ("IndexedMp3: past anything unexplained, reads are JUCE's own");
         expectFallbackAfter (firstHalf + text ("junk between two frames") + secondHalf, 40, "junk between frames");

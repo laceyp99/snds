@@ -151,7 +151,11 @@ bool IndexedMp3Reader::seek (juce::int64 sample)
         return false;
 
     const auto target = static_cast<std::size_t> (sample / samplesPerFrame + silentFrames);
-    usingFallback = target >= frameStarts.size();
+
+    if (target < frameStarts.size() && ! openDecoderBefore (target))
+        return false;
+
+    usingFallback = decoder == nullptr;
 
     if (usingFallback)
     {
@@ -159,9 +163,6 @@ bool IndexedMp3Reader::seek (juce::int64 sample)
         currentOrigin = 0;
         return true;
     }
-
-    if (! openDecoderBefore (target))
-        return false;
 
     std::array<std::array<int, 1152>, 2> discarded;
     int* const channels[2] = { discarded[0].data(), discarded[1].data() };
@@ -280,7 +281,8 @@ void IndexedMp3Reader::addFrames (const std::uint8_t* bytes, std::size_t size)
     }
 }
 
-/** Opens `decoder` so that everything it outputs from `frame` on is exact.
+/** Opens `decoder` so that everything it outputs from `frame` on is exact. False only if the file cannot
+    be read; `decoder` stays null if JUCE will not open what is left of a file this short.
 
     A frame needs three things from before it: up to 511 bytes of earlier main data (the bit
     reservoir), the overlap of the previous granule's transform, and the filter bank's memory of the
@@ -316,7 +318,7 @@ bool IndexedMp3Reader::openDecoderBefore (std::size_t frame)
     auto stream = std::make_unique<SplicedStream> (std::move (carrier), *source, frameStarts[firstFrame], sourceBytes);
     decoder.reset (juce::MP3AudioFormat().createReaderFor (stream.release(), true));
     currentOrigin = static_cast<juce::int64> (before) * samplesPerFrame;
-    return decoder != nullptr;
+    return true;
 }
 
 /** Builds a silent frame of the file's format that ends with the main data preceding `frame`. */
