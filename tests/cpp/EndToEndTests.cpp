@@ -1,10 +1,13 @@
 #include <juce_audio_formats/juce_audio_formats.h>
 #include <juce_core/juce_core.h>
 
+#include "PlaybackTestKit.h"
 #include "TestHelpers.h"
+#include "app/PlaybackController.h"
 #include "app/Readiness.h"
 #include "app/SongSession.h"
 
+#include <algorithm>
 #include <cmath>
 
 // Opt-in end-to-end checks of the session against the REAL worker, never run by the normal
@@ -147,6 +150,8 @@ public:
             cancelMidSeparation();
             reopenWithoutReprocessing();
             missingSourceAndLocate();
+            editedTagReusesTheStems ("wav");
+            editedTagReusesTheStems ("mp3");
         }
 
         juce::Logger::setCurrentLogger (nullptr);
@@ -370,6 +375,92 @@ private:
 
         // Clean up the scratch song so repeated runs start from the same state.
         expect (rig.cache.deleteEntry (key).wasOk());
+    }
+
+    /** `song` with a title added: a tag in front of an MP3, an INFO chunk after the audio of a WAV. */
+    static juce::File writeRetagged (const juce::File& song, const juce::File& target)
+    {
+        juce::MemoryBlock data;
+        song.loadFileAsData (data);
+        juce::MemoryOutputStream edited;
+
+        if (song.hasFileExtension ("mp3"))
+        {
+            edited.write ("ID3\x03\0\0\0\0\0\x10TIT2\0\0\0\x06\0\0\0Title", 26);
+            edited << data;
+        }
+        else
+        {
+            edited.write ("RIFF", 4);
+            edited.writeInt (static_cast<int> (data.getSize()) - 8 + 26);
+            edited.write (juce::addBytesToPointer (data.getData(), 8), data.getSize() - 8);
+            edited.write ("LIST\x12\0\0\0INFOINAM\x06\0\0\0Title\0", 26);
+        }
+
+        target.replaceWithData (edited.getData(), edited.getDataSize());
+        return target;
+    }
+
+    void editedTagReusesTheStems (const juce::String& extension)
+    {
+        beginTest ("An edited tag reuses the stems and plays with its new original: " + extension);
+        const juce::File fixtures (juce::String (juce::CharPointer_UTF8 (SNDS_TESTDATA_DIR)).replace ("/", "\\"));
+        const test::ScopedTempDirectory scratch;
+        const auto song = scratch.child ("song." + extension);
+        expect (fixtures.getChildFile ("asking42much-excerpt." + extension).copyFileTo (song));
+
+        Rig rig (*this, false);
+        importFully (rig, song);
+        expectOpenedPackage (rig, "before the edit");
+        expect (rig.session->setBpmOverride (SongMetadata::BpmOverride { 87.5, "numeric" }).wasOk());
+        const auto firstKey = rig.session->openSong() ? rig.session->openSong()->entry.key : juce::String();
+
+        rig.history.clear();
+        const auto edited = writeRetagged (song, scratch.child ("edited." + extension));
+        logMessage ("The edited copy took " + juce::String (importFully (rig, edited), 1) + " s");
+        expectOpenedPackage (rig, "after the edit");
+        const auto opened = rig.session->openSong();
+
+        if (! opened)
+            return;
+
+        expect (rig.sawState (State::preparing));
+
+        for (const auto& status : rig.history)
+            expect (! status.stage.startsWith ("Separating"), status.stage);
+
+        const auto detail = rig.session->status().detail;
+        logMessage ("Shown: " + detail);
+        expect (detail.startsWith ("Prepared in ") && ! detail.contains ("CPU") && ! detail.contains ("GPU"), detail);
+        expect (opened->entry.key != firstKey && opened->originalAvailable && opened->originalFile == edited);
+        expect (opened->song().bpm.userOverride && opened->song().bpm.userOverride->value == 87.5, "tempo kept");
+        const auto verified = rig.cache.verifyEntry (opened->entry.key);
+        expect (verified.ok, verified.message);
+
+        {
+            audio::PlaybackEngine engine;
+            engine.prepare (opened->song().source.sampleRate, 512);
+            PlaybackController player (engine, nullptr, rig.queue.dispatcher());
+            player.setSong (opened);
+            expect (rig.queue.pumpUntil ([&] { return player.view().state != PlaybackState::preparing; }, 60000));
+            expect (player.view().original.isAvailable(), "A/B: " + player.view().original.reason);
+            logMessage ("A/B: " + logger.lastLineContaining ("correlation"));
+            player.play();
+
+            for (const bool original : { false, true })
+            {
+                player.setOriginalSelected (original);
+                const auto sound = test::renderOffline (engine, 44100, 512);
+                expect (
+                    std::any_of (sound.left.begin(), sound.left.end(), [] (float v) { return std::abs (v) > 0.01f; }),
+                    original ? "Original sounds" : "Stem Mix sounds");
+            }
+        }
+
+        // The entries do not depend on each other, and later checks find the cache without them.
+        expect (rig.cache.deleteEntry (firstKey).wasOk());
+        expect (rig.cache.verifyEntry (opened->entry.key).ok);
+        expect (rig.cache.deleteEntry (opened->entry.key).wasOk());
     }
 };
 
