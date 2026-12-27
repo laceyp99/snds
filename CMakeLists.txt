@@ -246,6 +246,7 @@ snds_target_sources(snds_tests
     tests/cpp/DspStemLevelTests.cpp
     tests/cpp/DspTempoDelayTests.cpp
     tests/cpp/EndToEndTests.cpp
+    tests/cpp/EngineModelTests.cpp
     tests/cpp/FixtureTests.cpp
     tests/cpp/ErrorReportTests.cpp
     tests/cpp/CacheUiTests.cpp

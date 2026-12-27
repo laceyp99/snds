@@ -161,8 +161,9 @@ public:
     std::size_t getReservedBytes() const noexcept { return reservedBytes.load (std::memory_order_relaxed); }
 
     /** For offline rendering only (no device callback may be running): waits until the
-        streams hold enough read-ahead for `process()` of `deviceFrames` not to underrun. */
-    bool waitForReadAhead (int deviceFrames, int timeoutMs);
+        streams hold enough read-ahead for `process()` of `deviceFrames` not to underrun. Stem Mix
+        needs only the stems for that (`includingOriginal` false). */
+    bool waitForReadAhead (int deviceFrames, int timeoutMs, bool includingOriginal = true);
 
 private:
     struct Session;

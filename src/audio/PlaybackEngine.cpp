@@ -876,7 +876,7 @@ void PlaybackEngine::process (float* const* output, int numChannels, int numFram
     publishStatus (*session);
 }
 
-bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs)
+bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs, bool includingOriginal)
 {
     if (session == nullptr)
         return false;
@@ -893,7 +893,7 @@ bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs)
         session->notifyPrefetch();
         bool satisfied = true;
 
-        if (const auto* original = session->originalStream.get())
+        if (const auto* original = session->originalStream.get(); original != nullptr && includingOriginal)
             satisfied = satisfied
                      && (original->peekAvailable (generation) >= required
                          || (! isLooping() && original->hasReachedLimit (generation)));

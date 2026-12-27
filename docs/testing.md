@@ -44,6 +44,7 @@ These need something the normal suite does not assume. Each is skipped unless it
 | Variable | Enables | Notes |
 |---|---|---|
 | `SNDS_HEAVY_TESTS=1` | The full workloads of the slowest C++ tests: 300 reloads, all twelve source/device rate pairs, six alignment lags, 400 rapid seeks, all 256 solo combinations, a 20000-line worker pipe flood | The default suite runs reduced but complete versions |
+| `SNDS_MODEL_SEEDS=<first>-<last>` | Other seeds for `--filter EngineModel`, which checks every sample of the engine under random control and stalls against a model | A failure names its seed; `SNDS_MODEL_SEEDS=17-17` repeats seed 17. About a quarter second per seed |
 | `SNDS_VALIDATE_LONG=1` | A 12-minute play-through, 400 seeks, 600 loop laps, 300 s of WAV stems on disk (about 30 s) | |
 | `SNDS_VALIDATE_REAL=1` | The real owner-track package and its original, read-only | `SNDS_REAL_PACKAGE` and `SNDS_REAL_ORIGINAL` override the paths |
 | `SNDS_REAL_DEVICE=1` | Opens the real default audio device and runs silently | |
