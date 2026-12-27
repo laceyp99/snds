@@ -228,6 +228,18 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
 
         // No frames are wanted while the window is hidden or minimised; coming back asks for one.
         requests.setDrawable (visible);
+
+        if (visible)
+        {
+            // Another window, position, size or scale: Windows keeps the old picture or loses it, and JUCE
+            // finds out about a new scale only from a 400 ms poll.
+            const auto* peer = host->getPeer();
+            const Place now { peer, host->getScreenBounds(), peer->getPlatformScaleFactor() };
+
+            if (std::exchange (place, now) != now)
+                requests.surfaceDisturbed();
+        }
+
         requests.tick();
 
         if (visible && requests.silentMs() > watchdogMs)
@@ -651,6 +663,17 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     bool wasAttachRequested = false;
     double attachedAtMs = 0.0;
     FailureCallback onFailure;
+
+    struct Place // where the surface was at the last health tick
+    {
+        const juce::ComponentPeer* peer = nullptr;
+        juce::Rectangle<int> bounds;
+        double scale = 0.0;
+
+        bool operator== (const Place&) const = default;
+    };
+
+    Place place;
 
     // Shared.
     std::atomic<bool> ready { false };

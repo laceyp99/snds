@@ -435,7 +435,9 @@ trying the fallbacks by hand: environment variable `SNDS_RENDER`, a comma list o
   depends only on the artwork, the effects and the surface size, so `FrameRequests` asks for a frame
   when new artwork arrives, when the effects differ from the ones handed over last (the panel steps
   them at 30 Hz, down to the settled value), and when the surface is uncovered or the window comes
-  back. JUCE asks when the surface is resized or its context is created. When nothing changes, a
+  back. JUCE asks when the surface is resized, when its context is created and when Windows reports
+  that part of it must be painted. A surface that was moved, rescaled or shown again gets a few more
+  frames over the next 0.3 s, because the first one can be lost. When nothing changes, a
   heartbeat draws 2 frames a second. Nothing is asked for while the window is hidden or minimised.
   The ceiling is about 60 fps: the swap interval follows the display refresh (144 Hz gives 2, so 72
   fps) and frames start at least 13.3 ms apart if a driver ignores it. The CPU tier picks up changes

@@ -26,6 +26,11 @@ inline constexpr double staticHealthHz = 2.0;
 // the 1 s hang check. Two frames a second cost next to nothing.
 inline constexpr double glHeartbeatMs = 500.0;
 
+// After the surface itself was disturbed (moved, resized, shown again, re-created), the GL tier draws
+// on every health tick for this long: a driver may take over a new size only at the next swap, and the
+// first frame of a new context is swapped while its window is still hidden.
+inline constexpr double glSettleMs = 300.0;
+
 inline constexpr double cpuFullHz = 60.0;
 inline constexpr double cpuReducedHz = 30.0;
 

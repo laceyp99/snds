@@ -288,6 +288,7 @@ private:
         expectEquals (rig.count, 3);
         rig.draw();
 
+        rig.run (1000.0); // the new surface settles
         const auto still = rig.run (10000.0);
         expect (still >= 15 && still <= 20, "heartbeats in 10 s: " + juce::String (still));
         expect (! rig.requests.isChanging());
@@ -306,6 +307,18 @@ private:
         expectEquals (rig.count, hidden + 1);
         rig.requests.setDrawable (true);
         expectEquals (rig.count, hidden + 1);
+
+        beginTest ("A disturbed surface (moved, rescaled, shown again) is drawn until it has settled, then left alone");
+
+        rig.draw();
+        rig.run (2000.0);
+        const auto undisturbed = rig.count;
+        rig.requests.surfaceDisturbed();
+        expectEquals (rig.count, undisturbed + 1);
+        rig.draw();
+        expectEquals (rig.run (300.0), 3);
+        expectEquals (rig.run (400.0), 0);
+        expect (rig.run (10000.0) <= 20);
 
         beginTest ("The easing tail is drawn to its very end: the last frame shows the settled values");
 
@@ -873,6 +886,14 @@ private:
                 Pump::run (60);
                 expect (host->status().frames > before, "a new size");
             }
+
+            // Moving the window redraws it although its size is the same, and a few frames follow the first.
+            Pump::run (1000);
+            const auto beforeMove = host->status().frames;
+            host->setTopLeftPosition (host->getX() + 40, host->getY() + 30);
+            Pump::run (500);
+            const auto afterMove = static_cast<int> (host->status().frames - beforeMove);
+            expect (afterMove >= 3 && afterMove <= 8, "moved: " + juce::String (afterMove) + " frames");
 
             for (int i = 0; i < 5; ++i) // too soon and too often for the heartbeat to be what drew it
             {

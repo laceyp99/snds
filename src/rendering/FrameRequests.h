@@ -15,8 +15,10 @@ namespace snds::rendering
 
     The picture depends only on the artwork, the effects and the size of the surface, so a frame is
     asked for when one of them changes (JUCE itself asks when the surface is resized or its context
-    is created). A slow heartbeat (pacing::glHeartbeatMs) asks for one when nothing changes, so a
-    driver that dies under a still picture is noticed too.
+    is created). One frame is enough for that: every frame is drawn whole before it is swapped in, so
+    an older buffer is never shown. When the surface itself was disturbed, a few more frames follow
+    (pacing::glSettleMs), because its first one can be lost. A slow heartbeat (pacing::glHeartbeatMs) asks for one when
+   nothing changes, so a driver that dies under a still picture is noticed too.
 
     An idle render thread draws nothing, so the age of the last frame says nothing about its
     health. What counts is a frame that was asked for and has not been finished: silentMs().
@@ -51,11 +53,18 @@ public:
         pictureChanged();
     }
 
+    /** The surface moved, changed size or scale, or is a new one: draw now and until it has settled. */
+    void surfaceDisturbed()
+    {
+        lastDisturbedMs = clock();
+        request();
+    }
+
     /** False while the window is hidden or minimised: nothing is asked for. Coming back draws at once. */
     void setDrawable (bool shouldDraw)
     {
         if (std::exchange (drawable, shouldDraw) != shouldDraw)
-            request();
+            surfaceDisturbed();
     }
 
     /** The context is gone, and the frames it owed with it. */
@@ -65,10 +74,12 @@ public:
         answered = requested.load();
     }
 
-    /** Called from the health tick: the heartbeat. */
+    /** Called from the health tick: the heartbeat, and the frames that let a disturbed surface settle. */
     void tick()
     {
-        if (clock() - lastRequestMs >= pacing::glHeartbeatMs)
+        const auto now = clock();
+
+        if (now - lastRequestMs >= pacing::glHeartbeatMs || now - lastDisturbedMs <= pacing::glSettleMs)
             request();
     }
 
@@ -129,6 +140,7 @@ private:
     bool drawable = false;
     EffectParams handedOver;
     double lastRequestMs = never;
+    double lastDisturbedMs = never;
 
     // Shared.
     std::atomic<std::uint64_t> requested { 0 }, answered { 0 };
