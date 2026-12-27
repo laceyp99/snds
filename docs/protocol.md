@@ -259,6 +259,12 @@ audio remains; other files in `jobDir` (such as the app's artwork) and the worke
 (`SNDS_HOME\logs\worker.log`) are kept. If the app closes the worker's stdout, the job stops as
 `cancelled`.
 
+Free space: after `decoding`, before anything slow, the worker compares the space this user has
+left for `jobDir` with the samples of the four stems (frames x 32 bytes) and fails with
+`disk_full` if they cannot fit. This is a lower bound: headers and `song.json` are not counted,
+and the job carries on when the free space is unknown or the folder is NTFS-compressed. A disk
+that fills up later is still `disk_full`.
+
 Test hooks: the environment variable `SNDS_FAKE_SEPARATOR=1` replaces htdemucs with a fake that
 splits the mix by fixed weights (see `fake_separator.py` for its companion variables). It exists
 for automated tests; the app never sets it.

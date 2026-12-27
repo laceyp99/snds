@@ -23,6 +23,7 @@ from snds_worker import bpm as bpm_module
 from snds_worker import decode, diagnostics, jobs_protocol, normalize, separation, validate
 from snds_worker.cancel import CancelToken
 from snds_worker.decode import DecodedSource
+from snds_worker.disk import require_room_for_stems
 from snds_worker.errors import JobCancelled, JobFailure
 from snds_worker.finalize import finalize_package
 from snds_worker.jobs_protocol import EventWriter, PrepareRequest
@@ -231,6 +232,8 @@ def _run_stages(
     )
     source = decode.decode_source(source_path, token, scaled(reporter, decode.HASH_SHARE, 1.0))
     end("decoding", reporter)
+    # Now the exact length is known, and nothing slow has started.
+    require_room_for_stems(Path(request.job_dir), source.frames)
 
     package_dir = Path(request.job_dir) / PACKAGE_DIR
     stems: dict[str, WrittenStem] = {}

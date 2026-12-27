@@ -85,6 +85,10 @@ If a step fails, a banner shows one sentence, the next step, and buttons such as
 **Choose another file**, **Open logs folder**, or **Export diagnostics...**. **Show details**
 has the technical text.
 
+A song needs about 85 MB of free disk space per minute at 44.1 kHz (about 254 MB for 3 minutes),
+and more at higher sample rates. If there is not enough, SNDS says so before it starts separating.
+Free some space and press **Try again**.
+
 ## Play and compare
 
 - **Play/Pause**, **Stop**, and the seek slider move every stem and the original together.
