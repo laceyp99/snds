@@ -1,10 +1,12 @@
 #include <juce_core/juce_core.h>
 
+#include <atomic>
 #include <memory>
 #include <vector>
 
 #include "FakeAudioDevice.h"
 #include "TestHelpers.h"
+#include "app/RevealFile.h"
 #include "ui/OriginalPicker.h"
 
 namespace snds
@@ -29,6 +31,7 @@ public:
         testSlowFolder();
         testDeadFile();
         testClosing();
+        testReveal();
     }
 
 private:
@@ -132,6 +135,26 @@ private:
         rig.lookup.release();
         expect (MessageLoop::pumpUntil ([&] { return ! rig.starts.empty(); }, 1000));
         expect (rig.starts.size() == 1 && rig.starts[0] == folder);
+    }
+
+    void testReveal()
+    {
+        beginTest ("Show in folder: a server that hangs takes one thread, and does not hold up other disks");
+        const HeldLookup held;
+        const auto shown = std::make_shared<std::atomic<int>> (0);
+        const auto hang = [lookup = held.function(), shown] (const juce::File& file)
+        {
+            ++*shown;
+            lookup (file);
+        };
+
+        for (int i = 0; i < 5; ++i)
+            revealWithoutWaiting (juce::File ("\\\\hung\\x\\song.wav"), hang);
+
+        const auto healthy = std::make_shared<std::atomic<bool>> (false);
+        revealWithoutWaiting (juce::File ("\\\\fine\\x\\song.wav"), [healthy] (const juce::File&) { *healthy = true; });
+        expect (MessageLoop::pumpUntil ([&] { return healthy->load() && *shown > 0; }));
+        expectEquals (shown->load(), 1);
     }
 
     void testDeadFile()
