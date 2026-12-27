@@ -10,7 +10,9 @@
 #include "audio/PlaybackEngine.h"
 
 #include <cmath>
+#include <functional>
 #include <numbers>
+#include <utility>
 #include <vector>
 
 namespace snds
@@ -505,6 +507,35 @@ struct GatedSource final : FrameSource
     static inline std::atomic<std::int64_t> framesRead { 0 };
 };
 
+/** Answers only as many reads as it is allowed to, then hangs. */
+struct RationedSource final : FrameSource
+{
+    RationedSource (std::int64_t frames, std::shared_ptr<std::atomic<int>> allowedToUse)
+        : length (frames),
+          allowed (std::move (allowedToUse))
+    {
+    }
+
+    int getSampleRate() const noexcept override { return rate; }
+    std::int64_t getLengthInFrames() const noexcept override { return length; }
+
+    bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+    {
+        while (*allowed <= 0)
+            juce::Thread::sleep (1);
+
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < numFrames; ++i)
+                destination[c][i] = 0.5f * expectedUnitySum (startFrame + i, c);
+
+        --*allowed;
+        return true;
+    }
+
+    const std::int64_t length;
+    const std::shared_ptr<std::atomic<int>> allowed;
+};
+
 class OriginalABTests final : public juce::UnitTest
 {
 public:
@@ -528,6 +559,8 @@ public:
         testStallDuringStemMix();
         testSeekDuringStall();
         testChoosingAStalledOriginal();
+        testStandingInGoesOn();
+        testJoiningNearTheLoopSeam();
         testStallWhileHeard();
         testUnloadDuringStall();
         testShareDrops();
@@ -1123,6 +1156,143 @@ private:
 
         expect (bounded, "a crossfade, no gap");
         expectEquals (song.engine.getUnderrunCount(), 0);
+    }
+
+    void testStandingInGoesOn()
+    {
+        beginTest ("OriginalAB: stems that stand in for a stalled original go on through a seek, pause and play, a "
+                   "device change and a replay, and the original joins when it is back");
+        const std::pair<const char*, std::function<void (PlaybackEngine&)>> actions[] {
+            { "seek", [] (PlaybackEngine& e) { e.seek (90000); } },
+            { "pause and play",
+              [] (PlaybackEngine& e)
+              {
+                  e.pause();
+                  Rendered silence;
+                  append (silence, e, 3);
+                  e.play();
+              } },
+            { "device change",
+              [] (PlaybackEngine& e)
+              {
+                  e.deviceStopped();
+                  e.prepare (44100.0, 512);
+                  e.play();
+              } },
+            { "replay after the end",
+              [] (PlaybackEngine& e)
+              {
+                  e.setLooping (false);
+                  e.seek (length);
+                  Rendered silence;
+                  append (silence, e, 10);
+                  e.play();
+              } }
+        };
+
+        for (const auto& [what, act] : actions)
+        {
+            Playing song (length);
+            song.stall();
+            song.run (stallBlocks);
+            song.engine.setOriginalSelected (true);
+            song.run (20);
+            expect (song.engine.isStemMixStandingIn());
+            act (song.engine);
+            const auto position = song.engine.getPositionFrames();
+            Rendered after;
+            append (after, song.engine, 40);
+            const auto start = findScaledRun (after, position + ramp - 1, 3000, 1.0f);
+            expect (start >= 0 && start < 20 * 512, juce::String (what) + ": audible after " + juce::String (start));
+            expect (song.engine.isStemMixStandingIn() && ! song.engine.isBuffering(), what);
+
+            song.recover();
+            append (after, song.engine, 150);
+            const auto joined = song.engine.getPositionFrames();
+            Rendered original;
+            append (original, song.engine, 20);
+            expectEquals (
+                static_cast<juce::int64> (findScaledRun (original, joined, 5000, 0.5f)), (juce::int64) 0, what);
+            expect (! song.engine.isStemMixStandingIn(), what);
+            expectEquals (song.engine.getUnderrunCount(), 0, what);
+        }
+
+        beginTest ("OriginalAB: a seek while the original was heard waits for it, with no flash of the stems");
+        Playing song (length);
+        song.engine.setOriginalSelected (true);
+        song.run (20);
+        song.stall();
+        song.engine.seek (90000);
+        Rendered after;
+        append (after, song.engine, 40);
+        expect (std::all_of (after.left.begin() + 512, after.left.end(), [] (float v) { return v == 0.0f; }));
+        expect (! song.engine.isStemMixStandingIn() && song.engine.isBuffering());
+        song.recover();
+        after = {};
+        append (after, song.engine, 40);
+        expect (findScaledRun (after, 90000 + ramp - 1, 3000, 0.5f) >= 0, "then it starts on the original");
+
+        beginTest ("OriginalAB: a seek to the very end finishes the song though the chosen original never came");
+        const auto gate = std::make_shared<juce::WaitableEvent> (true);
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        engine.load (makeMarkerSources (rate, length));
+        engine.attachOriginal (gated (length, gate));
+        engine.setOriginalSelected (true);
+        engine.play();
+        append (after, engine, 20);
+        expect (engine.isBuffering() && engine.isPlaying(), "the start waits for the original");
+        engine.seek (length);
+        append (after, engine, 5);
+        expect (engine.hasReachedEnd() && ! engine.isPlaying());
+        gate->signal();
+    }
+
+    void testJoiningNearTheLoopSeam()
+    {
+        beginTest ("OriginalAB: an original that has only the last frames before the loop seam does not join, and a "
+                   "hang after them costs no sound");
+        constexpr std::int64_t lap = 2 * rate;
+        const auto allowed = std::make_shared<std::atomic<int>> (0);
+        {
+            PlaybackEngine engine;
+            engine.prepare (44100.0, 256);
+            engine.setLooping (true);
+            engine.load (makeMarkerSources (rate, lap));
+            engine.play();
+            Rendered output;
+
+            append (output, engine, 10);
+            engine.attachOriginal (std::make_unique<RationedSource> (lap, allowed));
+            engine.setOriginalSelected (true);
+
+            while (output.size() < lap - 3000)
+                append (output, engine, 1);
+
+            *allowed = 2; // the read in progress, of frames missed by now, and the rest of the lap
+
+            for (int i = 0; i < 5000 && *allowed > 0; ++i)
+                juce::Thread::sleep (1);
+
+            expectEquals (allowed->load(), 0);
+            juce::Thread::sleep (20);
+            append (output, engine, 100);
+            expectEquals (engine.getUnderrunCount(), 0);
+            expect (engine.isStemMixStandingIn());
+            *allowed = 1 << 20;
+        }
+
+        beginTest ("OriginalAB: in a loop shorter than the safe read-ahead the original still joins");
+        Playing song (5003);
+        song.stall();
+        song.run (stallBlocks);
+        song.recover();
+        song.engine.setOriginalSelected (true);
+        song.run (150);
+        const auto joined = song.all.size();
+        song.run (50);
+        expect (song.isExactly (0.5f, joined, song.all.size()));
+        expect (! song.engine.isStemMixStandingIn());
     }
 
     void testStallWhileHeard()

@@ -172,6 +172,7 @@ struct Model
     bool ready = false;
     bool ending = false;
     bool atEnd = false;
+    bool standingIn = false; // the last chunk was stem mix because the chosen original was still behind
     Error error;
     bool saysEnded = false;    // hasReachedEnd(): a restart of the device leaves it standing
     std::vector<Frame> recent; // the last frames taken that may still be heard
@@ -240,6 +241,7 @@ struct Model
 
         next += count;
         taken += count;
+        standingIn = now.originalWanted && ! withOriginal;
     }
 
     /** The next output lies exactly on a song frame and needs one more only by its position, not its sound (that
@@ -349,7 +351,7 @@ public:
             if (model.position != engine.getPositionFrames() || model.playing != engine.isPlaying()
                 || model.saysEnded != engine.hasReachedEnd() || model.underruns != engine.getUnderrunCount()
                 || (model.gain > 0) != engine.isAudible()
-                || (engine.isStemMixStandingIn() && ! (model.gain > 0 && model.blend == 0 && now.originalWanted)))
+                || (model.gain > 0 && model.standingIn && now.originalWanted) != engine.isStemMixStandingIn())
                 continue;
 
             if (const auto same = std::find (models.begin(), models.end(), model); same == models.end())
@@ -370,7 +372,7 @@ public:
 
     // How often each situation really came up.
     float largestError = 0.0f;
-    std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0;
+    std::int64_t soundingFrames = 0, blendedFrames = 0, blocksWaiting = 0, mixKept = 0, startsStandingIn = 0;
 
 private:
     struct Branch
@@ -416,7 +418,9 @@ private:
             if (! model.ready && model.sinceWrap == 0 && ! now.looping)
                 model.next = now.length; // the lap that was about to begin is not wanted any more
 
-            model.blend = now.originalWanted ? fade : 0;
+            // A start is on the chosen mix, unless the stems stood in for the original before: they go on.
+            model.blend = now.originalWanted && ! model.standingIn ? fade : 0;
+            startsStandingIn += now.originalWanted && model.standingIn ? 1 : 0;
             model.adopted = true;
 
             // A start waits for its read-ahead: the stems, and the original only if it is to be heard.
@@ -560,11 +564,12 @@ public:
         logMessage (juce::String (last - first + 1) + " seeds: " + juce::String (sounding / rate) + " s of sound, "
                     + juce::String (blended) + " crossfaded frames, " + juce::String (waits) + " waiting blocks, "
                     + juce::String (kept) + " chunks of stem mix while the original was behind, "
-                    + juce::String (underruns) + " underruns; largest difference "
-                    + juce::String (largestError * 1.0e6f, 1) + "e-6");
+                    + juce::String (stoodIn) + " starts with the stems still standing in, " + juce::String (underruns)
+                    + " underruns; largest difference " + juce::String (largestError * 1.0e6f, 1) + "e-6");
 
         if (chosen.isEmpty())
-            expect (blended > 0 && waits > 0 && kept > 0 && underruns > 0, "the run covered what it is for");
+            expect (blended > 0 && waits > 0 && kept > 0 && stoodIn > 0 && underruns > 0,
+                    "the run covered what it is for");
 
         testRacingCallback();
     }
@@ -949,13 +954,14 @@ private:
         blended += oracle.blendedFrames;
         waits += oracle.blocksWaiting;
         kept += oracle.mixKept;
+        stoodIn += oracle.startsStandingIn;
         underruns += engine.getUnderrunCount();
         return problem.isEmpty() ? problem : problem + "; last:" + history;
     }
 
     const std::array<Output, 3> outputs { Output (rate), Output (48000), Output (96000) }; // taken in turn
     float largestError = 0.0f;
-    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, underruns = 0;
+    std::int64_t sounding = 0, blended = 0, waits = 0, kept = 0, stoodIn = 0, underruns = 0;
 };
 
 EngineModelTests engineModelTests;

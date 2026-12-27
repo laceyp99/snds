@@ -111,12 +111,12 @@ public:
     /** Adds the original to a song that was loaded without one. The transport, the loop and the
         sound are untouched, playing or paused: the stream starts at the playhead on its own thread
         and joins the stems once it holds safe read-ahead. Until then, choosing it while playing keeps the
-        stem mix sounding, and a start or seek waits for it. Returns false if no song is loaded, it has
+        stem mix sounding, and a start waits for it. Returns false if no song is loaded, it has
         an original already, or the sample rates differ. */
     bool attachOriginal (std::unique_ptr<FrameSource> source);
 
     /** Returns false (and stays on the stem mix) if there is no original. If the original has fallen
-        behind, the stem mix plays on until it has caught up. */
+        behind, the stem mix plays on until it has caught up, also through seeks and pauses made meanwhile. */
     bool setOriginalSelected (bool shouldPlayOriginal);
     bool isOriginalSelected() const noexcept { return originalSelected.load (std::memory_order_acquire); }
 

@@ -154,7 +154,7 @@ struct PlaybackEngine::Session
         pushedReal = 0;
         paddingPushed = 0;
         wrapFadeInProgress = wrapFade;
-        abIndex = originalWanted.load (std::memory_order_relaxed) ? abFade : 0; // no crossfade after a seek
+        abIndex = startingMix(); // no crossfade after a seek
         ending = false;
         atEnd = false;
         ready = false;
@@ -171,15 +171,17 @@ struct PlaybackEngine::Session
     }
 
     /** Audio thread: an original added mid-song, or one that fell behind, takes part once it holds safe
-        read-ahead from the stems' frame on. It is then read in lockstep with them. */
+        read-ahead from the stems' frame on, into the next lap if the song loops. It is then read in lockstep
+        with them. */
     void joinOriginal() noexcept
     {
         if (originalJoined)
             return;
 
+        const auto needed = looping.load (std::memory_order_relaxed) ? safeFrames : std::max (1, safeReadAhead());
+
         if (auto* stream = original.load (std::memory_order_acquire))
-            originalJoined =
-                stream->catchUp (generation, pushedReal) && stream->available (generation) >= safeReadAhead();
+            originalJoined = stream->catchUp (generation, pushedReal) && stream->available (generation) >= needed;
     }
 
     /** The original sounds, alone or in the crossfade (or will, when starting from silence). Only then
@@ -189,8 +191,14 @@ struct PlaybackEngine::Session
     /** Audio thread: the original was chosen, but the stem mix sounds until it has caught up. */
     bool stemsStandIn() const noexcept
     {
-        return rampIndex > 0 && ! hearsOriginal() && ! originalJoined
-            && originalWanted.load (std::memory_order_relaxed);
+        return rampIndex > 0 && standingIn && originalWanted.load (std::memory_order_relaxed);
+    }
+
+    /** Audio thread: where the crossfade is at a start from silence: on the chosen mix. If the stems already
+        stood in for the original they go on doing so, rather than fall silent until it has caught up. */
+    int startingMix() const noexcept
+    {
+        return originalWanted.load (std::memory_order_relaxed) && ! standingIn ? abFade : 0;
     }
 
     /** Audio thread: whether the stems may go on, given what the original holds. An original that is
@@ -200,18 +208,25 @@ struct PlaybackEngine::Session
         joinOriginal();
 
         if (originalJoined && original.load (std::memory_order_relaxed)->available (generation) >= frames)
+        {
+            standingIn = false;
             return true;
+        }
 
         if (hearsOriginal())
             return false;
 
         originalJoined = false;
+        standingIn = originalWanted.load (std::memory_order_relaxed);
         return true;
     }
 
     bool hasSafeReadAhead() noexcept
     {
         const auto needed = safeReadAhead();
+
+        if (needed == 0 && ! looping.load (std::memory_order_relaxed))
+            return true; // at the very end: nothing is left to wait for
 
         for (auto& stream : stems)
             if (stream->available (generation) < needed)
@@ -405,10 +420,10 @@ struct PlaybackEngine::Session
         if (rampIndex == 0 && target == 0)
             return;
 
-        // Starting from silence there is nothing to crossfade from: begin on the chosen mix.
+        // Starting from silence there is nothing to crossfade from.
         if (rampIndex == 0)
         {
-            abIndex = originalWanted.load (std::memory_order_relaxed) ? abFade : 0;
+            abIndex = startingMix();
 
             if (hearsOriginal() && ! originalJoined)
                 ready = false;
@@ -571,6 +586,7 @@ struct PlaybackEngine::Session
     bool ready = false;
     bool atEnd = false;
     bool originalJoined = false; // the original is read in lockstep with the stems
+    bool standingIn = false;     // the last chunk was stem mix because the chosen original had not joined
 };
 
 //==============================================================================
@@ -707,7 +723,6 @@ void PlaybackEngine::requestSeek (std::int64_t frame)
             t.position = static_cast<std::uint64_t> (frame);
             t.buffering = true;
             t.atEnd = false;
-            t.stemsStandIn = false;
         });
 
     // If nothing is sounding the audio thread is not touching the streams: go now, so the
@@ -804,16 +819,18 @@ void PlaybackEngine::publishStatus (const Session& current, Transport before) no
     audible.store (current.rampIndex > 0, std::memory_order_release);
     underruns.store (current.underrunCount.load (std::memory_order_relaxed), std::memory_order_relaxed);
 
-    // While a seek is on its way the control thread's target position stands.
-    if (current.isSeekInFlight())
-        return;
-
     auto now = before;
-    now.position = static_cast<std::uint64_t> (current.currentFrame());
-    now.buffering = ! current.ready;
-    now.atEnd = current.atEnd;
-    now.playing = before.playing && ! current.atEnd;
     now.stemsStandIn = current.stemsStandIn();
+
+    // While a seek is on its way the control thread's target position stands.
+    if (! current.isSeekInFlight())
+    {
+        now.position = static_cast<std::uint64_t> (current.currentFrame());
+        now.buffering = ! current.ready;
+        now.atEnd = current.atEnd;
+        now.playing = before.playing && ! current.atEnd;
+    }
+
     transport.compare_exchange_strong (before, now, std::memory_order_release, std::memory_order_relaxed);
 }
 

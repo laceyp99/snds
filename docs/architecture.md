@@ -191,13 +191,15 @@ none, so an underrun is silence plus a re-buffer, never skew.
 **The original never holds up the stem mix.** It is in the lockstep above only while it keeps up. When
 it cannot supply a chunk, or safe read-ahead at a start or seek, and it is not heard (Stem Mix is chosen
 and any crossfade is over), it leaves the lockstep and the stems play on. It rejoins, sample-aligned, once
-it holds safe read-ahead from the stems' frame on. An original attached mid-song joins the same way.
+it holds safe read-ahead from the stems' frame on (into the next lap, if the song loops). An original attached
+mid-song joins the same way.
 Meanwhile the audio thread keeps moving the stream's consumed counter with the stems, and the prefetch
 thread carries on from there, so the frames missed during a long stall are never read. Choosing Original
 while it is behind keeps the stem mix playing and crossfades when it rejoins. Until then the engine reports
 `isStemMixStandingIn()` and the player says "Original still loading. Playing the stems."; from storage slower
-than playback that can last. A start or seek on Original waits for it, and an original that stalls while it is
-heard is an underrun like any other.
+than playback that can last. Stems that stand in go on doing so through a seek, pause and play, or a change of
+device. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
+flash of the stems, and an original that stalls while it is heard is an underrun like any other.
 
 The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
 step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
