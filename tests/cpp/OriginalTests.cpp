@@ -1754,6 +1754,62 @@ private:
             logMessage (container + ": " + juce::String (failed) + " failed reads around 4 kB that cannot be read");
         }
 
+        beginTest ("OriginalAB: an MP3 that comes back after failed reads is in its place, or still counts as failed");
+        {
+            const auto file = temp.child ("again.mp3");
+            expect (testdata.getChildFile ("asking42much-excerpt.mp3").copyFileTo (file));
+            const auto open = [file]
+            {
+                juce::AudioFormatManager basicFormats;
+                basicFormats.registerBasicFormats();
+                return openCheckedReader (file, basicFormats);
+            };
+            constexpr int mp3Frame = 1152; // what a new JUCE reader gets wrong, with no frames to skip
+            constexpr int chunks = 200;
+            std::vector<float> left (mp3Frame), right (mp3Frame);
+            float* channels[2] = { left.data(), right.data() };
+            std::vector<std::vector<float>> whole;
+            ReaderFrameSource healthy (open());
+
+            for (int i = 0; i < chunks; ++i)
+            {
+                expect (healthy.read (static_cast<std::int64_t> (i) * mp3Frame, channels, mp3Frame));
+                whole.push_back (left);
+            }
+
+            UnreadablePart part (file);
+
+            // After an outage at chunk 100 all of the file is back, or all but a part that a new reader must pass.
+            for (const bool allBack : { true, false })
+            {
+                ReaderFrameSource source (open(), 0, -1, open);
+                int good = 0, misplaced = 0;
+
+                for (int i = 0; i < chunks; ++i)
+                {
+                    if (i == 100)
+                        expect (part.begin (0, file.getSize()));
+
+                    if (i == 120)
+                        expect (part.end() && (allBack || part.begin (file.getSize() / 8, 4096)));
+
+                    const bool read = source.read (static_cast<std::int64_t> (i) * mp3Frame, channels, mp3Frame);
+
+                    if (i > 121 && read) // the decoder starts up in the first chunk after an outage
+                    {
+                        ++good;
+                        misplaced += left == whole[static_cast<size_t> (i)] ? 0 : 1;
+                    }
+                }
+
+                expectEquals (misplaced, 0);
+                expect (allBack ? good == chunks - 122 : true, juce::String (good) + " good reads");
+
+                if (! allBack)
+                    expect (part.end());
+            }
+        }
+
         beginTest ("OriginalAB: an original that cannot be read while it is checked is not blamed on the stems");
         auto stems = makeMarkerSources (rate, rate);
         SharedSource away (rate, std::make_shared<std::atomic<Share>> (Share::failing));

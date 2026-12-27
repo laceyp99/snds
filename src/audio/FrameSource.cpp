@@ -90,15 +90,20 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
             || fresh->sampleRate != reader->sampleRate || fresh->numChannels != reader->numChannels)
             return false;
 
-        if (readFrom (*fresh, targets, first, count))
+        // JUCE's MP3 reader comes in one MP3 frame late when a new one is sent to an exact multiple of 1152
+        // samples, so it is sent to the sample before.
+        if ((skip + first == 0 || readFrom (*fresh, targets, first - 1, 1)) && readFrom (*fresh, targets, first, count))
         {
             reader = std::move (fresh);
             lastReadFailed = false;
             return true;
         }
 
-        // A new MP3 reader never gets past a spot that stays unreadable, as it looks for the frames from the start
-        // on. The old one does if it knows the frames after it.
+        // Never the old reader: its MP3 decoder is out of place, and would give audio from elsewhere in the song.
+        for (int channel = 0; channel < 2; ++channel)
+            std::memset (destination[channel], 0, sizeof (float) * static_cast<size_t> (numFrames));
+
+        return false;
     }
 
     lastReadFailed = ! readFrom (*reader, targets, first, count);

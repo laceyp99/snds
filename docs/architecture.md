@@ -211,8 +211,8 @@ heard is silent where it could not be read and goes on, so a bad spot cannot sto
 report success for missing data, so the original is opened through a `CheckedInputStream` that notices short
 reads. After a failed read the file is opened again. Retries are paced by playback: one per chunk that was
 played (about ten a second), and none while paused once the ring is full. JUCE's MP3 decoder does not find a
-frame after a gap: if a spot in an MP3 stays unreadable, what follows counts as failed too, unless the decoder
-had been past it before. Before the spot it plays as ever.
+frame after a gap: if a spot in an MP3 stays unreadable, what follows counts as failed too. Before the spot
+it plays as ever. A new MP3 reader also has to walk to the playhead, about a second per ten minutes of song.
 
 The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
 step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
