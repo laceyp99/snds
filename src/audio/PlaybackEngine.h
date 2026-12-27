@@ -95,8 +95,11 @@ public:
     bool isLooping() const noexcept { return looping.load (std::memory_order_acquire); }
 
     /** Low-level: what play() and pause() set. */
-    void setPlaying (bool shouldPlay) noexcept { playing.store (shouldPlay, std::memory_order_release); }
-    bool isPlaying() const noexcept { return playing.load (std::memory_order_acquire); }
+    void setPlaying (bool shouldPlay) noexcept
+    {
+        changeTransport ([=] (Transport& t) { t.playing = shouldPlay; });
+    }
+    bool isPlaying() const noexcept { return transport.load (std::memory_order_acquire).playing; }
 
     //==============================================================================
     // Original / Stem Mix A/B. The two are mutually exclusive: the output is the stem mix, the
@@ -136,7 +139,10 @@ public:
     // Status, readable from any thread.
 
     /** The transport clock: source frames, clamped to [0, length]. */
-    std::int64_t getPositionFrames() const noexcept { return positionFrames.load (std::memory_order_acquire); }
+    std::int64_t getPositionFrames() const noexcept
+    {
+        return static_cast<std::int64_t> (transport.load (std::memory_order_acquire).position);
+    }
     std::int64_t getLengthFrames() const noexcept { return lengthFrames.load (std::memory_order_acquire); }
     int getSourceSampleRate() const noexcept { return sourceRate.load (std::memory_order_acquire); }
     double getPositionSeconds() const noexcept
@@ -152,8 +158,8 @@ public:
     double getDeviceSampleRate() const noexcept { return deviceRate; }
 
     /** True while the engine waits for read-ahead before (re)starting. */
-    bool isBuffering() const noexcept { return buffering.load (std::memory_order_acquire); }
-    bool hasReachedEnd() const noexcept { return reachedEnd.load (std::memory_order_acquire); }
+    bool isBuffering() const noexcept { return transport.load (std::memory_order_acquire).buffering; }
+    bool hasReachedEnd() const noexcept { return transport.load (std::memory_order_acquire).atEnd; }
     int getUnderrunCount() const noexcept { return underruns.load (std::memory_order_relaxed); }
     int getReadFailureCount() const noexcept;
 
@@ -168,7 +174,35 @@ public:
 private:
     struct Session;
 
-    void publishStatus (const Session& session) noexcept;
+    /** What the control thread and the audio thread both change, in one word. The audio thread publishes a
+        callback's outcome only if the control thread changed nothing since that callback began: a Play or
+        a seek always stands, and the next callback publishes what came of it. */
+    struct Transport
+    {
+        std::uint64_t position : 40 = 0; // source frames
+        std::uint64_t playing : 1 = 0;
+        std::uint64_t buffering : 1 = 0;
+        std::uint64_t atEnd : 1 = 0;
+        std::uint64_t changes : 21 = 0; // counts the control thread's changes (wraps)
+    };
+
+    template <typename Change>
+    void changeTransport (Change&& change) noexcept
+    {
+        auto current = transport.load (std::memory_order_relaxed);
+
+        for (;;)
+        {
+            auto next = current;
+            change (next);
+            ++next.changes;
+
+            if (transport.compare_exchange_weak (current, next, std::memory_order_release, std::memory_order_relaxed))
+                return;
+        }
+    }
+
+    void publishStatus (const Session& session, Transport before) noexcept;
     void requestSeek (std::int64_t frame);
     static void retire (std::unique_ptr<Session> session);
 
@@ -182,15 +216,12 @@ private:
     std::unique_ptr<Session> session;
     std::array<std::vector<float>, 2> monoScratch;
 
+    std::atomic<Transport> transport { Transport {} };
     std::atomic<bool> loaded { false };
-    std::atomic<bool> playing { false };
     std::atomic<bool> looping { false };
     std::atomic<bool> audible { false };
     std::atomic<bool> originalPresent { false };
     std::atomic<bool> originalSelected { false };
-    std::atomic<bool> buffering { false };
-    std::atomic<bool> reachedEnd { false };
-    std::atomic<std::int64_t> positionFrames { 0 };
     std::atomic<std::int64_t> lengthFrames { 0 };
     std::atomic<int> sourceRate { 0 };
     std::atomic<int> underruns { 0 };

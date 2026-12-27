@@ -133,16 +133,11 @@ struct PlaybackEngine::Session
     //==============================================================================
     // Seeking.
 
-    /** Control thread, or the audio thread when idle: publishes a requested seek, if any. */
-    void flushPendingSeek() noexcept
+    /** Control thread: sends a waiting seek to the streams while nothing sounds. */
+    void publishSeek() noexcept
     {
-        const auto frame = pendingSeek.exchange (-1, std::memory_order_acq_rel);
-
-        if (frame >= 0)
-        {
-            seek.publish (frame);
-            notifyPrefetch();
-        }
+        seek.publish();
+        notifyPrefetch();
     }
 
     /** Audio thread: adopts a new seek target, if one was published. */
@@ -373,11 +368,8 @@ struct PlaybackEngine::Session
         return frame;
     }
 
-    bool isSeekInFlight() const noexcept
-    {
-        return deferredSeek >= 0 || pendingSeek.load (std::memory_order_relaxed) >= 0
-            || generation != seek.load().generation;
-    }
+    /** Audio thread: a seek was requested that it has not adopted yet. */
+    bool isSeekInFlight() const noexcept { return generation != seek.loadRequested().generation; }
 
     float gainAt (int index) const noexcept
     {
@@ -389,32 +381,19 @@ struct PlaybackEngine::Session
     void silenceAfterDeviceStop() noexcept
     {
         rampIndex = 0;
-
-        if (deferredSeek >= 0)
-        {
-            seek.publish (deferredSeek);
-            deferredSeek = -1;
-        }
-
-        flushPendingSeek();
+        publishSeek();
     }
 
     /** Renders `numFrames` device frames into two (pre-cleared) channels. */
     void render (float* left, float* right, int numFrames, bool wantPlaying) noexcept
     {
-        const auto requested = pendingSeek.exchange (-1, std::memory_order_acq_rel);
-
-        if (requested >= 0)
-            deferredSeek = requested;
-
         // A seek waits for the fade-out of what is playing; when silent it goes out at once.
-        if (deferredSeek >= 0 && rampIndex == 0)
-        {
-            seek.publish (deferredSeek);
-            deferredSeek = -1;
-        }
+        const bool fadesForSeek = rampIndex > 0 && seek.isWaiting();
 
-        const int target = (wantPlaying && deferredSeek < 0) ? rampLength : 0;
+        if (rampIndex == 0)
+            seek.publish();
+
+        const int target = (wantPlaying && ! fadesForSeek) ? rampLength : 0;
 
         if (rampIndex == 0 && target == 0)
             return;
@@ -536,14 +515,9 @@ struct PlaybackEngine::Session
         if (! ready || atEnd)
             rampIndex = 0;
 
-        // The fade-out is complete: a waiting seek goes out now, so a later control-thread seek
-        // can never be overtaken by a stale one.
-        if (deferredSeek >= 0 && rampIndex == 0)
-        {
-            seek.publish (deferredSeek);
-            deferredSeek = -1;
-            atEnd = false; // the song may have ended during the fade-out; it goes on from the new position
-        }
+        // The fade-out is complete: the waiting seek goes out now.
+        if (fadesForSeek && rampIndex == 0)
+            seek.publish();
     }
 
     //==============================================================================
@@ -575,7 +549,6 @@ struct PlaybackEngine::Session
     std::array<std::vector<float>, 2> mixBuffer;
     std::vector<float> zeros;
 
-    std::atomic<std::int64_t> pendingSeek { -1 }; // written by the control thread
     std::atomic<bool> looping { false };
     std::atomic<int> underrunCount { 0 };
 
@@ -584,7 +557,6 @@ struct PlaybackEngine::Session
     std::int64_t readPosition = 0;  // next source frame to pull from the streams
     std::int64_t startPosition = 0; // song frame the resampler's time 0 corresponds to
     std::int64_t pushedReal = 0;    // real source frames fed to the resampler since the last seek
-    std::int64_t deferredSeek = -1; // a seek waiting for the fade-out
     int paddingPushed = 0;
     int wrapFadeInProgress = 0;
     int rampIndex = 0; // 0 silent .. rampLength full
@@ -627,9 +599,9 @@ void PlaybackEngine::prepare (double deviceSampleRate, int maxBlockFrames)
         // A new device rate: rebuild the converter and restart the streams at the playhead.
         const auto position = getPositionFrames();
         session->prepareResampler (deviceRate);
-        session->pendingSeek.store (position);
-        session->flushPendingSeek();
-        buffering.store (true);
+        session->seek.request (position);
+        session->publishSeek();
+        changeTransport ([] (Transport& t) { t.buffering = true; });
         reservedBytes.store (session->reservedBytes(), std::memory_order_relaxed);
     }
 }
@@ -662,11 +634,10 @@ bool PlaybackEngine::load (PlaybackSources sources, std::int64_t startFrame)
         reservedBytes.store (session->reservedBytes() + 2 * sizeof (float) * static_cast<std::size_t> (maxBlock));
         originalPresent.store (session->originalStream != nullptr);
         originalSelected.store (false);
-        positionFrames.store (startFrame);
-        playing.store (false);
+        changeTransport (
+            [=] (Transport& t)
+            { t = { .position = static_cast<std::uint64_t> (startFrame), .buffering = true, .changes = t.changes }; });
         audible.store (false);
-        buffering.store (true);
-        reachedEnd.store (false);
         underruns.store (0);
         loaded.store (true, std::memory_order_release);
     }
@@ -705,13 +676,10 @@ void PlaybackEngine::unload()
         originalPresent.store (false);
         originalSelected.store (false);
         loaded.store (false, std::memory_order_release);
-        playing.store (false);
+        changeTransport ([] (Transport& t) { t = { .changes = t.changes }; });
         audible.store (false);
         lengthFrames.store (0);
         sourceRate.store (0);
-        positionFrames.store (0);
-        buffering.store (false);
-        reachedEnd.store (false);
         reservedBytes.store (0);
     }
 
@@ -725,15 +693,19 @@ void PlaybackEngine::requestSeek (std::int64_t frame)
         return;
 
     frame = juce::jlimit<std::int64_t> (0, session->length, frame);
-    session->pendingSeek.store (frame, std::memory_order_release);
-    positionFrames.store (frame, std::memory_order_release);
-    buffering.store (true, std::memory_order_release);
-    reachedEnd.store (false, std::memory_order_release);
+    session->seek.request (frame); // before the transport: a callback that sees the new position sees the seek
+    changeTransport (
+        [=] (Transport& t)
+        {
+            t.position = static_cast<std::uint64_t> (frame);
+            t.buffering = true;
+            t.atEnd = false;
+        });
 
     // If nothing is sounding the audio thread is not touching the streams: go now, so the
     // read-ahead fills even while paused or with no device running.
     if (! audible.load (std::memory_order_acquire))
-        session->flushPendingSeek();
+        session->publishSeek();
 }
 
 void PlaybackEngine::seek (std::int64_t frame)
@@ -767,7 +739,7 @@ void PlaybackEngine::deviceStopped()
 {
     // Holding the session lock keeps a callback that is still winding down out of the render state.
     const juce::SpinLock::ScopedLockType lock (sessionLock);
-    playing.store (false, std::memory_order_release);
+    setPlaying (false);
     audible.store (false, std::memory_order_release);
 
     if (session != nullptr)
@@ -819,22 +791,21 @@ int PlaybackEngine::getReadFailureCount() const noexcept
     return total;
 }
 
-void PlaybackEngine::publishStatus (const Session& current) noexcept
+void PlaybackEngine::publishStatus (const Session& current, Transport before) noexcept
 {
     audible.store (current.rampIndex > 0, std::memory_order_release);
-
-    // While a seek is on its way the control thread's target position stands.
-    if (! current.isSeekInFlight())
-    {
-        positionFrames.store (current.currentFrame(), std::memory_order_release);
-        buffering.store (! current.ready, std::memory_order_release);
-        reachedEnd.store (current.atEnd, std::memory_order_release);
-    }
-
     underruns.store (current.underrunCount.load (std::memory_order_relaxed), std::memory_order_relaxed);
 
-    if (current.atEnd)
-        playing.store (false, std::memory_order_release);
+    // While a seek is on its way the control thread's target position stands.
+    if (current.isSeekInFlight())
+        return;
+
+    auto now = before;
+    now.position = static_cast<std::uint64_t> (current.currentFrame());
+    now.buffering = ! current.ready;
+    now.atEnd = current.atEnd;
+    now.playing = before.playing && ! current.atEnd;
+    transport.compare_exchange_strong (before, now, std::memory_order_release, std::memory_order_relaxed);
 }
 
 void PlaybackEngine::process (float* const* output, int numChannels, int numFrames) noexcept
@@ -850,7 +821,8 @@ void PlaybackEngine::process (float* const* output, int numChannels, int numFram
     if (! lock.isLocked() || session == nullptr)
         return;
 
-    const bool wantPlaying = playing.load (std::memory_order_acquire);
+    const auto before = transport.load (std::memory_order_acquire);
+    const bool wantPlaying = before.playing;
 
     if (numChannels >= 2)
     {
@@ -873,7 +845,7 @@ void PlaybackEngine::process (float* const* output, int numChannels, int numFram
         }
     }
 
-    publishStatus (*session);
+    publishStatus (*session, before);
 }
 
 bool PlaybackEngine::waitForReadAhead (int deviceFrames, int timeoutMs, bool includingOriginal)

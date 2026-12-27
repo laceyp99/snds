@@ -98,6 +98,7 @@ public:
         testStop();
         testLoop();
         testSeekAtTheVeryEnd();
+        testControlDuringACallback();
         testLoopSeamIsClickFree();
         testSeeksAreClickFree();
         testConcurrentControl();
@@ -378,6 +379,72 @@ private:
         const auto rendered = renderOffline (engine, 8000, 512);
         expect (engine.isPlaying() && ! engine.hasReachedEnd());
         expect (findRun (rendered, 100000 + ramp - 1, 3000) >= 0);
+    }
+
+    void testControlDuringACallback()
+    {
+        beginTest ("Transport: Play after the end, and seeks while paused, hold when a callback is in progress");
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 64);
+        expect (engine.load (makeMarkerSources (static_cast<int> (rate), 256)));
+        std::atomic<bool> stop { false };
+        std::atomic<int> callbacks { 0 };
+        std::atomic<int> soundingCallbacks { 0 };
+        std::thread audio (
+            [&]
+            {
+                std::vector<float> left (64), right (64);
+                float* channels[2] = { left.data(), right.data() };
+
+                while (! stop)
+                {
+                    engine.process (channels, 2, 64);
+                    soundingCallbacks += left[63] != 0.0f ? 1 : 0;
+                    ++callbacks;
+                }
+            });
+
+        const auto waitUntil = [] (auto&& condition)
+        {
+            const auto deadline = juce::Time::getMillisecondCounter() + 2000;
+
+            while (! condition())
+            {
+                if (juce::Time::getMillisecondCounter() > deadline)
+                    return false;
+
+                juce::Thread::yield();
+            }
+
+            return true;
+        };
+
+        juce::Random random (42);
+        int lostPlays = 0, wrongPositions = 0;
+
+        for (int round = 0; round < workload (2000, 50000) && lostPlays + wrongPositions < 3; ++round)
+        {
+            const auto sounded = soundingCallbacks.load();
+            engine.play(); // the song has ended, or was sought to its end
+            lostPlays += waitUntil ([&] { return soundingCallbacks > sounded; }) ? 0 : 1;
+            waitUntil ([&] { return engine.hasReachedEnd() && ! engine.isPlaying(); });
+
+            if (round % 2 == 0)
+                continue;
+
+            const auto target = random.nextInt (200);
+            engine.seek (random.nextInt (200));
+            engine.seek (target);
+            const auto seen = callbacks.load();
+            waitUntil ([&] { return callbacks > seen + 2; });
+            wrongPositions += engine.getPositionFrames() == target && ! engine.hasReachedEnd() ? 0 : 1;
+            engine.seek (256);
+        }
+
+        stop = true;
+        audio.join();
+        expectEquals (lostPlays, 0);
+        expectEquals (wrongPositions, 0);
     }
 
     void testLoopSeamIsClickFree()

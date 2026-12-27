@@ -174,9 +174,10 @@ block is silence and the callback moves on.
 
 | From -> to | Mechanism |
 |---|---|
-| message -> audio | atomics: `playing`, `looping`, `originalWanted`, `pendingSeek`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame, CAS-published); the mix `ParameterStore` snapshot (seqlock read) |
+| message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
-| audio -> message/UI/visuals | atomics only: position, `buffering`, `audible`, `reachedEnd`, underrun count, `MeterStore` |
+| audio -> message/UI/visuals | atomics only: `audible`, underrun count, `MeterStore` |
+| message <-> audio (transport state) | one atomic word: playing, position, buffering and at the end. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
 | message -> audio (original attached) | one atomic pointer, set at most once per loaded song and valid until the song is unloaded |
 | message <-> audio (song swap) | `sessionLock`: the control side holds it for a pointer swap, `prepare` and `deviceStopped`; the audio side only try-locks |
 
