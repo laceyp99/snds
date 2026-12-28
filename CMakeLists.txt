@@ -61,6 +61,7 @@ snds_target_sources(snds_core
     src/app/Settings.h
     src/app/SongPackageEdit.cpp
     src/app/SongPackageEdit.h
+    src/app/SongPreview.cpp
     src/app/SongSession.cpp
     src/app/SongSession.h
     src/app/WorkerLocation.cpp
