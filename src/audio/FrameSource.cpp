@@ -131,8 +131,9 @@ bool ReaderFrameSource::walkTo (juce::AudioFormatReader& fresh, std::int64_t fir
         if (checked != nullptr && checked->takeFailure())
             return false;
 
-        // The decoder finds its way after a damaged frame, but never gets past a gap of more than 32 KB. At the
-        // end of the file, being short of audio is no failure: see readFrom().
+        // The decoder finds its way after a damaged frame, but never gets past a gap of more than 32 KB. Giving up
+        // also leaves out a file with a long run of damaged frames that it could have passed. At the end of the file,
+        // being short of audio is no failure: see readFrom().
         failuresInARow = ok ? 0 : failuresInARow + 1;
 
         if (failuresInARow >= mostFailuresInARow)
