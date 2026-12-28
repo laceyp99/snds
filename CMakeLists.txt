@@ -272,6 +272,7 @@ snds_target_sources(snds_tests
     tests/cpp/SongImportTests.cpp
     tests/cpp/SongFixtures.h
     tests/cpp/SongMetadataTests.cpp
+    tests/cpp/SongPreviewTests.cpp
     tests/cpp/SongSessionTests.cpp
     tests/cpp/SourceFingerprintTests.cpp
     tests/cpp/TestHelpers.h

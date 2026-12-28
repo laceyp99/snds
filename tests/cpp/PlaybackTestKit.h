@@ -84,6 +84,9 @@ inline audio::PlaybackSources makeMarkerSources (int rate, std::int64_t frames, 
     return sources;
 }
 
+/** Heap allocations and releases `work` makes on this thread (see AudioCallbackAuditTests.cpp). */
+long long countHeapUse (const std::function<void()>& work);
+
 struct Rendered
 {
     std::vector<float> left, right;

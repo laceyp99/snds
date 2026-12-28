@@ -198,7 +198,7 @@ int runFakePublish (const std::string& request, const std::string& mode)
         return 13;
     }
 
-    juce::Thread::sleep (150);
+    juce::Thread::sleep (mode == "publish-audio" ? 1500 : 150);
     emit (stageEvent ("normalizing", 3));
     emit (stageEvent ("analyzing_bpm", 4));
     emit (stageEvent ("validating", 5));
@@ -216,6 +216,11 @@ int runFakePublish (const std::string& request, const std::string& mode)
                        document.getProperty ("source").getDynamicObject()->setProperty (
                            "fileName", juce::File (source["path"].toString()).getFileName());
                    });
+
+    // Playable stems: copies of the source, which must be as long as the fixture says (10 s at 44.1 kHz).
+    if (mode == "publish-audio")
+        for (const auto* name : snds::SongMetadata::stemNames())
+            juce::File (source["path"].toString()).copyFileTo (cacheDir.getChildFile (juce::String (name) + ".wav"));
 
     // The real worker moves the staged artwork into the package and leaves the folder empty.
     for (const auto& file : jobDir.findChildFiles (juce::File::findFiles, false))
@@ -240,7 +245,8 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "publish" || mode == "cuda-fail" || mode == "disk-full" || mode == "conflict")
+    if (mode == "publish" || mode == "publish-audio" || mode == "cuda-fail" || mode == "disk-full"
+        || mode == "conflict")
         return runFakePublish (request, mode);
 
     if (mode == "fail")

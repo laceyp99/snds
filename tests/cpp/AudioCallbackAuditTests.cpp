@@ -75,6 +75,13 @@ int __cdecl crtHook (int allocType, void*, size_t, int, long, const unsigned cha
 #endif
 } // namespace snds::test::audit
 
+long long snds::test::countHeapUse (const std::function<void()>& work)
+{
+    const audit::ScopedTracking scope;
+    work();
+    return scope.allocations() + scope.releases();
+}
+
 //==============================================================================
 // Replacement allocation functions: count, then forward to malloc/free.
 void* operator new (std::size_t size)
