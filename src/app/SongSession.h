@@ -64,6 +64,7 @@ struct SessionStatus
 {
     SessionState state = SessionState::idle;
     juce::String songName; // file name of the song being imported, else empty
+    juce::File sourceFile; // while preparing: the song itself, which can already be played
     juce::String headline; // one line
     juce::String detail;   // what happened or what to do next; may be empty
     juce::String guidance; // a concrete next step for failures; may be empty

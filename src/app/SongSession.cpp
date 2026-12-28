@@ -436,6 +436,7 @@ void SongSession::startPrepare (bool forceCpuOnce)
     SessionStatus status;
     status.state = SessionState::preparing;
     status.songName = ctx.songName;
+    status.sourceFile = ctx.source;
     status.headline = "Preparing " + ctx.songName;
     status.stage = "Starting the worker";
     status.progress = 0.0;
