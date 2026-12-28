@@ -605,24 +605,32 @@ private:
         const WorkerLocation worker { scratch.child ("worker"), "test" };
         worker.pythonExecutable().getParentDirectory().createDirectory();
         juce::File::getSpecialLocation (juce::File::currentExecutableFile).copyFileTo (worker.pythonExecutable());
-        const auto song = writeSong (scratch.child ("dropped.wav"), 44100, 2, 10.0, 0.2f);
-        SetEnvironmentVariableW (L"SNDS_FAKE_WORKER", L"publish-audio");
+        const auto wholeSong = writeSong (scratch.child ("dropped.wav"), 44100, 2, 10.0, 0.2f);
+        const auto longSong = writeSong (scratch.child ("long.wav"), 44100, 2, 60.0, 0.2f);
+        writeSong (scratch.child ("short.wav"), 44100, 2, 0.5, 0.2f);
 
         enum class Act
         {
             listen,
+            listenPastTheEnd, // of the prepared song: JUCE counts some MP3s as longer than the worker does
             listenThenStop,
             listenThenCancel,
             nothing
         };
 
-        for (const auto act : { Act::listen, Act::listenThenStop, Act::listenThenCancel, Act::nothing })
+        for (const auto act :
+             { Act::listen, Act::listenPastTheEnd, Act::listenThenStop, Act::listenThenCancel, Act::nothing })
         {
             beginTest (act == Act::listen ? "Window: the prepared song carries on from where listening was"
+                       : act == Act::listenPastTheEnd
+                           ? "Window: a prepared song that is over by then does not start again"
                        : act == Act::listenThenStop
                            ? "Window: a song that is not listened to at the end opens paused at its start"
                        : act == Act::listenThenCancel ? "Window: Cancel stops listening"
                                                       : "Window: nothing plays by itself");
+            const bool pastTheEnd = act == Act::listenPastTheEnd;
+            const auto song = pastTheEnd ? longSong : wholeSong;
+            SetEnvironmentVariableW (L"SNDS_FAKE_WORKER", pastTheEnd ? L"publish-audio-short" : L"publish-audio");
             const DataPaths paths { scratch.child ("home" + juce::String (static_cast<int> (act))) };
             AudioService audio (nullptr);
             auto type = std::make_unique<FakeDeviceType>();
@@ -683,7 +691,14 @@ private:
             }
 
             if (act == Act::nothing)
+            {
                 expectEquals (peakOf (rendered.left), 0.0f);
+                fake->unplug ("Speakers");
+                expect (MessageLoop::pumpUntil ([&] { return ! listen->isEnabled(); }), "no device, no listening");
+            }
+
+            if (pastTheEnd)
+                expect (rendered.size() > 48000, "it was still listened to after the prepared song's 0.5 s");
         }
 
         SetEnvironmentVariableW (L"SNDS_FAKE_WORKER", nullptr);

@@ -432,7 +432,8 @@ void MainComponent::carryOnListening()
 
     const auto seconds = *std::exchange (listenedToSeconds, std::nullopt);
 
-    if (view.canPlay()) // not if its stems failed to load or the device went away
+    // Not if its stems failed to load, the device went away, or it is over: play() would start it again.
+    if (view.canPlay() && seconds < view.durationSeconds)
     {
         playback->seekToFraction (seconds / view.durationSeconds);
         playback->play();
