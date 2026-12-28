@@ -1882,6 +1882,61 @@ private:
             }
         }
 
+        beginTest ("OriginalAB: an MP3 with a large blank gap costs little per retry, and stays failed after it");
+        {
+            struct Counting final : juce::InputStream
+            {
+                Counting (const juce::MemoryBlock& block, juce::int64& counter)
+                    : stream (block, false),
+                      total (counter)
+                {
+                }
+
+                juce::int64 getTotalLength() override { return stream.getTotalLength(); }
+                bool isExhausted() override { return stream.isExhausted(); }
+                juce::int64 getPosition() override { return stream.getPosition(); }
+                bool setPosition (juce::int64 position) override { return stream.setPosition (position); }
+
+                int read (void* destination, int count) override
+                {
+                    const auto done = stream.read (destination, count);
+                    total += done;
+                    return done;
+                }
+
+                juce::MemoryInputStream stream;
+                juce::int64& total;
+            };
+
+            juce::MemoryBlock bytes;
+            expect (testdata.getChildFile ("asking42much-excerpt.mp3").loadFileAsData (bytes));
+            const juce::MemoryBlock gap (64 * 1024, true); // more than JUCE looks ahead for the next frame
+            bytes.insert (gap.getData(), gap.getSize(), bytes.getSize() / 4);
+            juce::int64 total = 0;
+            const auto open = [&]
+            {
+                juce::MP3AudioFormat mp3;
+                auto stream = std::make_unique<CheckedInputStream> (std::make_unique<Counting> (bytes, total));
+                return std::unique_ptr<juce::AudioFormatReader> (mp3.createReaderFor (stream.release(), true));
+            };
+            ReaderFrameSource source (open(), 0, -1, open);
+            const auto last = source.getLengthInFrames() - 40000;
+            std::vector<float> left (4096), right (4096);
+            float* channels[2] = { left.data(), right.data() };
+            total = 0;
+            expect (! source.read (last - 4096, channels, 4096), "past the gap");
+            bool heard = false;
+
+            for (int i = 0; i < 5; ++i) // each opens the file again
+                heard = heard || source.read (last + i * 37, channels, 37);
+
+            expect (! heard, "still past the gap");
+            logMessage ("blank gap: " + juce::String (total) + " bytes read, of a file of "
+                        + juce::String (bytes.getSize()));
+            expect (total < 20 * static_cast<juce::int64> (bytes.getSize()), "work for 5 retries past the gap");
+            expect (source.read (0, channels, 37), "before the gap");
+        }
+
         beginTest ("OriginalAB: a reader that opens its file by itself is kept after a failed read");
         {
             struct SelfOpening final : juce::AudioFormatReader

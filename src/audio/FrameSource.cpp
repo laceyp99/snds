@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <vector>
 
 namespace snds::audio
 {
@@ -91,7 +92,7 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
             || fresh->sampleRate != reader->sampleRate || fresh->numChannels != reader->numChannels)
             return false;
 
-        if (walkTo (*fresh, targets, first, count) && readFrom (*fresh, targets, first, count))
+        if (walkTo (*fresh, first) && readFrom (*fresh, targets, first, count))
         {
             reader = std::move (fresh);
             lastReadFailed = false;
@@ -109,26 +110,33 @@ bool ReaderFrameSource::read (std::int64_t startFrame, float* const* destination
     return ! lastReadFailed;
 }
 
-bool ReaderFrameSource::walkTo (juce::AudioFormatReader& fresh,
-                                float* const* scratch,
-                                std::int64_t firstFrame,
-                                int scratchFrames)
+bool ReaderFrameSource::walkTo (juce::AudioFormatReader& fresh, std::int64_t firstFrame)
 {
     if (! fresh.getFormatName().startsWithIgnoreCase ("MP3"))
         return true;
 
     auto* const checked = dynamic_cast<CheckedInputStream*> (fresh.input);
     const auto end = skip + firstFrame;
+    constexpr int blockFrames = 4096;
+    constexpr int mostFailuresInARow = 8;
+    std::vector<float> left (blockFrames), right (blockFrames);
+    float* const scratch[2] = { left.data(), right.data() };
+    int failuresInARow = 0;
 
-    for (std::int64_t position = 0; position < end; position += scratchFrames)
+    for (std::int64_t position = 0; position < end; position += blockFrames)
     {
-        const auto count = static_cast<int> (std::min<std::int64_t> (scratchFrames, end - position));
-
-        // A damaged frame gives false here too, but the decoder finds its way after it. Missing data is the end.
-        fresh.read (scratch, std::min (channels, 2), position, count);
+        const auto count = static_cast<int> (std::min<std::int64_t> (blockFrames, end - position));
+        const bool ok = fresh.read (scratch, std::min (channels, 2), position, count);
 
         if (checked != nullptr && checked->takeFailure())
             return false;
+
+        // The decoder finds its way after a damaged frame, but never gets past a gap of more than 32 KB. At the
+        // end of the file, being short of audio is no failure: see readFrom().
+        failuresInARow = ok ? 0 : failuresInARow + 1;
+
+        if (failuresInARow >= mostFailuresInARow)
+            return checked != nullptr && checked->isExhausted();
     }
 
     return true;
