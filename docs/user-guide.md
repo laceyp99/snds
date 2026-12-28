@@ -74,6 +74,10 @@ and six numbered steps: "Reading the audio (1 of 6)", "Separating stems", "Align
 The estimate reads "about X left in this step" and shows the time spent so far, with "GPU" or
 "CPU". It is per step on purpose, because the total is not predictable. [Measured times](testing.md#measured-baselines) give a feel for it.
 
+- **Listen** plays your file, as it is, while you wait. It never starts by itself, and it does not make the
+  stems ready any sooner. Press **Stop listening** to end it. If another song is open it pauses, keeping its place
+  and its mix; playing it ends listening. When the prepared song opens while you listen, it carries on from
+  about the same time. Cancelling, a failed step and a lost audio device also stop it.
 - **Cancel** stops the worker right away, removes the unfinished files, and leaves nothing
   playable behind. Your original is untouched.
 - Only one song is prepared at a time. Import is disabled until it finishes.
