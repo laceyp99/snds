@@ -8,10 +8,20 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <utility>
 
 namespace snds
 {
+namespace
+{
+// Windows _wrename refuses an existing destination. File::moveFileTo can delete it first.
+bool renameFolder (const juce::File& from, const juce::File& to)
+{
+    return _wrename (from.getFullPathName().toWideCharPointer(), to.getFullPathName().toWideCharPointer()) == 0;
+}
+} // namespace
+
 juce::int64 folderSizeBytes (const juce::File& directory)
 {
     juce::int64 total = 0;
@@ -62,6 +72,20 @@ CacheStore::CacheStore (juce::File cache, juce::File jobs, SongCompatibility son
       jobsDir (std::move (jobs)),
       compatibility (std::move (songCompatibility))
 {
+}
+
+void CacheStore::recoverReplacements()
+{
+    // A crash between renames leaves only the backup. Never overwrite a published replacement.
+    for (const auto& backup : cacheDir.findChildFiles (juce::File::findDirectories, false, "*.previous"))
+    {
+        const auto key = backup.getFileNameWithoutExtension();
+        const auto original = cacheDir.getChildFile (key);
+        if (key.length() > 65 && key[64] == '-' && key.substring (0, 64).containsOnly ("0123456789abcdef")
+            && key.substring (65).containsOnly ("0123456789") && ! original.exists()
+            && ! renameFolder (backup, original))
+            logWarning ("Could not restore " + backup.getFullPathName());
+    }
 }
 
 CacheStore::CacheStore (const DataPaths& paths, SongCompatibility songCompatibility)
@@ -252,18 +276,37 @@ juce::Result CacheStore::deleteEntry (const juce::String& key)
     return removeFolder (directory);
 }
 
-juce::Result CacheStore::removeNonPlayableEntry (const juce::String& key)
+juce::Result CacheStore::publishReplacement (const juce::String& jobId, const juce::String& key)
 {
-    const auto entry = findEntry (key);
+    if (! isPlainChildName (jobId) || ! isPlainChildName (key))
+        return juce::Result::fail ("Invalid replacement folder.");
 
-    if (! entry)
-        return juce::Result::ok();
+    const auto staged = jobsDir.getChildFile (jobId).getChildFile (key);
+    const auto replacement = loadSongPackage (staged, compatibility);
+    if (! replacement.isComplete())
+        return juce::Result::fail ("The replacement did not verify. " + replacement.reason);
 
-    if (entry->isPlayable())
-        return juce::Result::fail ("The cache entry " + key + " is complete; it was not replaced.");
+    const auto current = findEntry (key);
+    if (current && current->isPlayable())
+        return juce::Result::ok(); // Another preparation finished first.
 
-    logInfo ("Removing " + SongLoadResult::statusName (entry->status) + " cache entry " + key + ": " + entry->reason);
-    return removeFolder (entry->directory);
+    const auto destination = cacheDir.getChildFile (key);
+    const auto backup = cacheDir.getChildFile (key + ".previous");
+    if (current && ! renameFolder (destination, backup))
+        return juce::Result::fail ("Could not move the previous song aside. It was left in place.");
+
+    if (! renameFolder (staged, destination))
+    {
+        if (current && ! renameFolder (backup, destination))
+            return juce::Result::fail ("The previous song is preserved at " + backup.getFullPathName());
+
+        return juce::Result::fail ("Could not publish the replacement. The cache was left unchanged.");
+    }
+
+    if (current && ! backup.deleteRecursively())
+        logWarning ("Could not remove the previous package " + backup.getFullPathName());
+
+    return juce::Result::ok();
 }
 
 juce::Result CacheStore::clearAll()
