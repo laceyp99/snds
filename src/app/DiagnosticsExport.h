@@ -3,12 +3,11 @@
 #include "app/DataPaths.h"
 #include "app/Logging.h"
 #include "app/Readiness.h"
-#include "app/RecentSongs.h"
 #include "app/WorkerLocation.h"
 #include "audio/AudioDeviceController.h"
 
+#include <cstddef>
 #include <optional>
-#include <vector>
 
 namespace snds
 {
@@ -22,7 +21,7 @@ struct DiagnosticsInput
 
     bool forceCpu = false;
     bool customAudioDevice = false; // the user chose an output device
-    std::vector<RecentSong> recents;
+    std::size_t recentSongCount = 0;
 
     juce::String rendererStatus;               // the visuals' detail line
     std::optional<audio::DeviceStatus> device; // none: the app runs without audio
@@ -38,9 +37,8 @@ juce::String diagnosticsFileName (juce::Time when);
     %USERPROFILE% and %LOCALAPPDATA%. Reads the disk: call off the message thread. */
 juce::String buildDiagnosticsText (const DiagnosticsInput& input, const PathRedactor& redactor, juce::Time when);
 
-/** Writes the zip atomically: `diagnostics.txt` plus the tail of each log file under `logs\`
-    (redacted again). Settings are written from known fields only, so nothing outside the
-    whitelist can leak, and no secret is ever read. Reads the disk: call off the message thread. */
+/** Writes diagnostics.txt atomically in a zip. Song identifiers and raw logs stay local.
+    Reads the disk: call off the message thread. */
 juce::Result writeDiagnosticsZip (const DiagnosticsInput& input,
                                   const PathRedactor& redactor,
                                   const juce::File& zipFile,

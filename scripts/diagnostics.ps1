@@ -57,6 +57,7 @@ function Format-Bytes {
 }
 
 Write-Output "# SNDS diagnostics"
+Write-Output 'Review before sharing. Device names and custom paths may identify you.'
 Write-Item 'Generated' (Get-Date -Format 'yyyy-MM-dd HH:mm:ss zzz')
 Write-Item 'Repository' $SndsRepoRoot
 
@@ -177,17 +178,6 @@ Invoke-Section 'Settings' {
     Write-Item 'Audio device' $(if ("$(Get-Field 'audioDevice')") { 'chosen by the user' } else { 'system default' })
     $recent = @(Get-Field 'recentSongs')
     Write-Item 'Recent songs' "$($recent.Count)"
-    foreach ($song in $recent) {
-        if ($song.key) {
-            $key = "$($song.key)"
-            Write-Output (Protect-Path ("  {0}  {1}  {2}" -f $key.Substring(0, [Math]::Min(12, $key.Length)), $song.title, $song.path))
-        }
-    }
-    $known = 'format', 'version', 'forceCpu', 'audioDevice', 'recentSongs'
-    $other = @($settings.PSObject.Properties.Name | Where-Object { $known -notcontains $_ })
-    if ($other.Count) {
-        Write-Item 'Other keys' "$($other -join ', ') (values not shown)"
-    }
 }
 
 Invoke-Section 'Cache' {
@@ -203,17 +193,15 @@ Invoke-Section 'Cache' {
         $total += $size
         $json = Join-Path $folder.FullName 'song.json'
         $status = 'no song.json'
-        $name = ''
         if (Test-Path -LiteralPath $json -PathType Leaf) {
             try {
                 $song = Get-Content -LiteralPath $json -Raw | ConvertFrom-Json
-                $status = "$($song.status)"
-                $name = "$($song.source.fileName)"
+                $status = if ($song.status -is [string] -and $song.status -ceq 'complete') { 'complete' } else { 'invalid status' }
             } catch {
                 $status = 'unreadable song.json'
             }
         }
-        Write-Output (Protect-Path ("  {0}  {1,-12} {2,8}  {3}" -f $folder.Name.Substring(0, [Math]::Min(12, $folder.Name.Length)), $status, ('{0:N1} MB' -f ($size / 1MB)), $name))
+        Write-Output ("  {0,-12} {1,8}" -f $status, ('{0:N1} MB' -f ($size / 1MB)))
     }
     Write-Item 'Songs' "$($folders.Count) folder(s)"
     Write-Item 'Cache size' ('{0:N1} MB' -f ($total / 1MB))
@@ -223,21 +211,16 @@ Invoke-Section 'Logs' {
     $logs = Join-Path (Get-SndsHome) 'logs'
     Write-Item 'Folder' $logs
     if (-not (Test-Path -LiteralPath $logs -PathType Container)) {
-        Write-Item 'Included' 'no logs folder'
+        Write-Item 'On disk' 'no logs folder'
         return
     }
-    $files = @(Get-ChildItem -LiteralPath $logs -File -Filter '*.log*' | Sort-Object LastWriteTime -Descending)
-    Write-Item 'Included' "$($files.Count) file(s)"
+    $files = @(Get-ChildItem -LiteralPath $logs -File -Filter '*.log*')
+    $bytes = 0
     foreach ($file in $files) {
-        Write-Output (Protect-Path ("  {0}  {1:N0} KB" -f $file.Name, ($file.Length / 1KB)))
+        $bytes += $file.Length
     }
-    # The app's export zips each log; here the end of the newest app log is enough for a report.
-    $app = Join-Path $logs 'app.log'
-    if (Test-Path -LiteralPath $app -PathType Leaf) {
-        Write-Output ''
-        Write-Output 'Last lines of app.log:'
-        Get-Content -LiteralPath $app -Tail 20 | ForEach-Object { Write-Output (Protect-Path "  $_") }
-    }
+    Write-Item 'On disk' ('{0} file(s), {1:N0} KB' -f $files.Count, ($bytes / 1KB))
+    Write-Output 'Log names and contents omitted because they can identify songs.'
 }
 
 Invoke-Section 'App build' {

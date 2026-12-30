@@ -16,6 +16,7 @@ from snds_worker import jobs_protocol
 from snds_worker.cancel import CancelToken
 from snds_worker.fake_separator import FakeSeparator
 from snds_worker.jobs_protocol import EventWriter, PrepareRequest, SourceInfo
+from snds_worker.paths import DataPaths
 from snds_worker.pipeline import PreparedJob, run_prepare
 
 
@@ -157,7 +158,7 @@ def run_job(
         writer,
         token,
         separator_factory=factory or (lambda _device, _dir: separator or FakeSeparator()),
-        model_dir=tmp_path / "models",
+        paths=DataPaths(tmp_path),
         resolve_device=lambda _preference: device,
         **kwargs,
     )

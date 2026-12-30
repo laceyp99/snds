@@ -66,7 +66,7 @@ SNDS $($Matches[1]) for Windows 11 x64
    It picks the GPU build of PyTorch when a compatible NVIDIA GPU is present.
 3. Open SNDS.exe.
 
-If something goes wrong, use Export diagnostics... in the app and attach the zip to your report.
+If something goes wrong, use Export diagnostics... in the app and review the zip before sharing it.
 
 Windows may warn that the app is from an unknown publisher, because it is not code-signed.
 Choose More info, then Run anyway.
