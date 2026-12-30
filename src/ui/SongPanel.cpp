@@ -96,6 +96,18 @@ void SongPanel::setLocateEnabled (bool enabled)
     locateButton.setEnabled (enabled);
 }
 
+void SongPanel::setOriginalUnavailable (const juce::String& reason)
+{
+    if (! song)
+        return;
+
+    song->originalAvailable = false;
+    song->originalNote = reason;
+    locateButton.setVisible (true);
+    resized();
+    repaint();
+}
+
 void SongPanel::setSong (const std::optional<OpenSong>& newSong)
 {
     song = newSong;

@@ -5,14 +5,12 @@
 #include "app/CacheStore.h"
 #include "model/SourceFingerprint.h"
 
-#include <algorithm>
+#include <vector>
 
 namespace snds
 {
 namespace
 {
-constexpr juce::int64 logTailBytes = 256 * 1024; // the end of each log file is what matters
-
 juce::String stateName (audio::DeviceStatus::State state)
 {
     using State = audio::DeviceStatus::State;
@@ -86,54 +84,6 @@ private:
     const PathRedactor& redactor;
     juce::StringArray lines;
 };
-
-juce::String describeSize (const juce::File& file)
-{
-    return file.existsAsFile() ? formatBytes (file.getSize()) : juce::String ("missing");
-}
-
-juce::Array<juce::File> logFiles (const std::optional<DataPaths>& paths)
-{
-    juce::Array<juce::File> files;
-
-    if (paths)
-        files = paths->logsDirectory().findChildFiles (juce::File::findFiles, false, "*.log*");
-
-    // Newest first, so a cap on the total keeps what happened last.
-    juce::Array<juce::File> sorted;
-    std::vector<juce::File> byTime (files.begin(), files.end());
-    std::sort (byTime.begin(),
-               byTime.end(),
-               [] (const juce::File& a, const juce::File& b)
-               { return a.getLastModificationTime() > b.getLastModificationTime(); });
-
-    for (const auto& file : byTime)
-        sorted.add (file);
-
-    return sorted;
-}
-
-/** The last `logTailBytes` of a file, starting at a line start. */
-juce::String readTail (const juce::File& file)
-{
-    juce::FileInputStream input (file);
-
-    if (! input.openedOk())
-        return "(could not be read: " + input.getStatus().getErrorMessage() + ")\n";
-
-    const auto size = input.getTotalLength();
-    const auto skipped = juce::jmax<juce::int64> (0, size - logTailBytes);
-    input.setPosition (skipped);
-    auto text = input.readEntireStreamAsString();
-
-    if (skipped > 0)
-    {
-        const auto newline = text.indexOfChar ('\n');
-        text = "(earlier lines left out)\n" + (newline >= 0 ? text.substring (newline + 1) : juce::String());
-    }
-
-    return text;
-}
 
 void writeApplication (Report& report, const DiagnosticsInput& input)
 {
@@ -261,10 +211,7 @@ void writeSettings (Report& report, const DiagnosticsInput& input)
     report.section ("Settings");
     report.item ("Use the CPU only", input.forceCpu ? "yes" : "no");
     report.item ("Audio device", input.customAudioDevice ? "chosen by the user" : "system default");
-    report.item ("Recent songs", juce::String (input.recents.size()));
-
-    for (const auto& song : input.recents)
-        report.line ("  " + song.key.substring (0, 12) + "  " + song.title + "  " + song.sourcePath);
+    report.item ("Recent songs", juce::String (input.recentSongCount));
 }
 
 void writeCache (Report& report, const std::optional<DataPaths>& paths)
@@ -283,29 +230,26 @@ void writeCache (Report& report, const std::optional<DataPaths>& paths)
     report.item ("Temporary files", formatBytes (overview.usage.jobBytes));
 
     for (const auto& entry : overview.entries)
-    {
-        report.line ("  " + entry.key.substring (0, 12) + "  "
-                     + SongLoadResult::statusName (entry.status).paddedRight (' ', 12) + " "
-                     + formatBytes (entry.sizeBytes).paddedLeft (' ', 8) + "  "
-                     + (entry.isPlayable() ? entry.song->source.fileName : entry.reason));
-    }
+        report.line ("  " + SongLoadResult::statusName (entry.status).paddedRight (' ', 12) + " "
+                     + formatBytes (entry.sizeBytes).paddedLeft (' ', 8));
 }
 
-void writeLogList (Report& report, const std::optional<DataPaths>& paths)
+void writeLogSummary (Report& report, const std::optional<DataPaths>& paths)
 {
     report.section ("Logs");
 
     if (! paths)
         return report.item ("Status", "unavailable");
 
-    const auto files = logFiles (paths);
-    report.item ("Folder", paths->logsDirectory().getFullPathName());
-    report.item ("Included",
-                 juce::String (files.size()) + " file(s), at most " + formatBytes (logTailBytes)
-                     + " from the end of each");
+    const auto files = paths->logsDirectory().findChildFiles (juce::File::findFiles, false, "*.log*");
+    juce::int64 bytes = 0;
 
     for (const auto& file : files)
-        report.line ("  " + file.getFileName() + "  " + describeSize (file));
+        bytes += file.getSize();
+
+    report.item ("Folder", paths->logsDirectory().getFullPathName());
+    report.item ("On disk", juce::String (files.size()) + " file(s), " + formatBytes (bytes));
+    report.line ("Log names and contents omitted because they can identify songs.");
 }
 } // namespace
 
@@ -318,6 +262,7 @@ juce::String buildDiagnosticsText (const DiagnosticsInput& input, const PathReda
 {
     Report report (redactor);
     report.line ("# SNDS diagnostics");
+    report.line ("Review before sharing. Device names and custom paths may identify you.");
     report.item ("Generated", when.toISO8601 (true));
 
     writeApplication (report, input);
@@ -329,7 +274,7 @@ juce::String buildDiagnosticsText (const DiagnosticsInput& input, const PathReda
     writeDevice (report, input);
     writeSettings (report, input);
     writeCache (report, input.paths);
-    writeLogList (report, input.paths);
+    writeLogSummary (report, input.paths);
     return report.text();
 }
 
@@ -340,18 +285,11 @@ juce::Result writeDiagnosticsZip (const DiagnosticsInput& input,
 {
     juce::ZipFile::Builder builder;
 
-    const auto add = [&] (const juce::String& name, const juce::String& text)
-    {
-        builder.addEntry (std::make_unique<juce::MemoryInputStream> (text.toRawUTF8(), text.getNumBytesAsUTF8(), true),
-                          6,
-                          name,
-                          when);
-    };
-
-    add ("diagnostics.txt", buildDiagnosticsText (input, redactor, when));
-
-    for (const auto& file : logFiles (input.paths))
-        add ("logs/" + file.getFileName(), redactor.redact (readTail (file)));
+    const auto text = buildDiagnosticsText (input, redactor, when);
+    builder.addEntry (std::make_unique<juce::MemoryInputStream> (text.toRawUTF8(), text.getNumBytesAsUTF8(), true),
+                      6,
+                      "diagnostics.txt",
+                      when);
 
     if (const auto created = zipFile.getParentDirectory().createDirectory(); created.failed())
         return created;

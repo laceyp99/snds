@@ -71,7 +71,7 @@ def snds_home(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
 
 @pytest.fixture
 def home(tmp_path: Path) -> Path:
-    return tmp_path / "snds-home"
+    return tmp_path
 
 
 @pytest.fixture

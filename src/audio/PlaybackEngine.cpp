@@ -726,7 +726,7 @@ void PlaybackEngine::publishStatus (const Session& current) noexcept
 
     underruns.store (current.underrunCount.load (std::memory_order_relaxed), std::memory_order_relaxed);
 
-    if (current.atEnd)
+    if (current.atEnd && ! current.isSeekInFlight())
         playing.store (false, std::memory_order_release);
 }
 

@@ -59,9 +59,7 @@ private:
             result.readiness.details =
                 "worker: 0.0.1\nprotocol: 1\ntorch: 2.1.2+cpu\npython: "
                 + profile.getChildFile ("code\\snds\\worker\\.venv\\Scripts\\python.exe").getFullPathName();
-            result.recents = {
-                { "abcdef0123456789", "song.wav", profile.getChildFile ("Music\\song.wav").getFullPathName() }
-            };
+            result.recentSongCount = 3;
             result.rendererStatus = "Visuals: GPU (OpenGL 3.2)";
             audio::DeviceStatus device;
             device.state = audio::DeviceStatus::State::running;
@@ -76,15 +74,16 @@ private:
 
     void testContents()
     {
-        beginTest ("DiagnosticsExport: the zip holds the report and the recent logs, and every section the script has");
+        beginTest ("DiagnosticsExport: the zip contains only the report, with cache and log summaries");
         Rig rig;
         rig.paths.logsDirectory().createDirectory();
         rig.paths.logsDirectory().getChildFile ("app.log").replaceWithText ("line one\nline two\n");
-        rig.paths.logsDirectory().getChildFile ("worker.log").replaceWithText ("worker line\n");
+        rig.paths.logsDirectory().getChildFile ("private-track.log").replaceWithText ("worker line\n");
         SongFixture().write (rig.paths.cacheDirectory());
         SongFixture broken;
         broken.sha256 = juce::String::repeatedString ("cd", 32);
-        broken.write (rig.paths.cacheDirectory(), [] (juce::DynamicObject& d) { d.setProperty ("cacheSchema", 2); });
+        broken.write (rig.paths.cacheDirectory(),
+                      [] (juce::DynamicObject& d) { d.setProperty ("status", "private-error"); });
 
         const auto zipFile = rig.temp.child ("out\\diag.zip");
         const auto written = writeDiagnosticsZip (rig.input(), rig.redactor, zipFile, juce::Time::getCurrentTime());
@@ -110,9 +109,12 @@ private:
         expect (report.contains ("Visuals: GPU"), "the renderer status is included");
         expect (report.contains ("48000 Hz") && report.contains ("Speakers"), "the device status is included");
         expect (report.contains ("1 usable, 1 unusable"), "the cache is summarised");
-        expect (report.contains ("song.wav"), "the song is named");
-        expect (readEntry (zip, "logs/app.log").contains ("line two"));
-        expect (readEntry (zip, "logs/worker.log").contains ("worker line"));
+        expect (report.fromFirstOccurrenceOf ("Recent songs:", false, false).trimStart().startsWith ("3"));
+        expect (report.contains ("2 file(s)"));
+        expect (report.contains ("Review before sharing"));
+        expectEquals (zip.getNumEntries(), 1);
+        for (const auto* secret : { "song.wav", "private-error", "private-track", "line two", "worker line" })
+            expect (! report.contains (secret), secret);
         expect (! zipFile.getParentDirectory().findChildFiles (juce::File::findFiles, false, "*.tmp").size(),
                 "no temporary file is left behind");
     }
@@ -146,8 +148,8 @@ private:
 
         const auto report = readEntry (zip, "diagnostics.txt");
         expect (report.contains ("%LOCALAPPDATA%\\snds"), "the data folder reads %LOCALAPPDATA%");
-        expect (report.contains ("%USERPROFILE%"), "the worker and recent paths read %USERPROFILE%");
-        expect (readEntry (zip, "logs/app.log").contains ("%USERPROFILE%\\Music\\song.wav"));
+        expect (report.contains ("%USERPROFILE%"), "the worker path reads %USERPROFILE%");
+        expect (! report.contains ("Music\\song.wav"));
     }
 
     void testActions()
