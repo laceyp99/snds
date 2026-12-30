@@ -109,6 +109,7 @@ public:
         OriginalAvailability availability;
         std::unique_ptr<audio::FrameSource> source; // set when available
         juce::String summary;                       // for the log
+        bool rejected = false;                      // the file is not the song's original, or cannot be read
     };
 
     OriginalCheck (const Dispatcher& dispatcher, OpenSong song, std::function<void (Result)> done);
@@ -200,11 +201,15 @@ struct PlaybackController::OriginalCheck::Work
         if (cancelled)
             return {};
 
-        if (! identity.ok())
-            return refused (Kind::unusable, identity.error);
-
-        if (! (identity.fingerprint == SourceFingerprint { source.sha256, source.sizeBytes }))
-            return refused (Kind::unusable, "The original does not match the cached source content.");
+        if (! identity.ok() || ! (identity.fingerprint == SourceFingerprint { source.sha256, source.sizeBytes }))
+        {
+            auto result =
+                refused (Kind::unusable,
+                         identity.ok() ? juce::String ("The original does not match the cached source content.")
+                                       : identity.error);
+            result.rejected = true;
+            return result;
+        }
 
         auto plan = audio::planOriginal (song.originalFile,
                                          source.container,
@@ -378,7 +383,7 @@ void PlaybackController::startOriginalCheck()
             if (! result.availability.isAvailable())
                 logWarning ("Original A/B disabled for " + fileName + ": " + result.availability.reason);
 
-            originalChecked (std::move (result.availability), std::move (result.source));
+            originalChecked (std::move (result.availability), std::move (result.source), result.rejected);
         });
 }
 
@@ -409,7 +414,9 @@ void PlaybackController::preparingFinished (std::shared_ptr<Prepared> prepared)
     loadWhenPossible();
 }
 
-void PlaybackController::originalChecked (OriginalAvailability availability, std::unique_ptr<audio::FrameSource> source)
+void PlaybackController::originalChecked (OriginalAvailability availability,
+                                          std::unique_ptr<audio::FrameSource> source,
+                                          bool rejected)
 {
     originalCheck.reset();
     originalAvailability = std::move (availability);
@@ -422,6 +429,9 @@ void PlaybackController::originalChecked (OriginalAvailability availability, std
             originalAvailability = { OriginalAvailability::Kind::unusable,
                                      "The audio engine could not load the original." };
     }
+
+    if (rejected && onOriginalRejected)
+        onOriginalRejected (songKey, originalAvailability.reason);
 
     announce();
 }

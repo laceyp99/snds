@@ -95,6 +95,9 @@ public:
         ticks are not announced: poll view(). */
     std::function<void()> onChanged;
 
+    /** The candidate failed its fingerprint check. Reports the song key and reason on the message thread. */
+    std::function<void (const juce::String&, const juce::String&)> onOriginalRejected;
+
     /** Opens `song` (or unloads for nullopt). Opening the same song again, as happens when its
         original is located, keeps the playhead and leaves the transport paused. */
     void setSong (const std::optional<OpenSong>& song);
@@ -131,7 +134,7 @@ private:
     void preparingFinished (std::shared_ptr<Prepared> prepared);
     void setOriginal (const OpenSong& song);
     void startOriginalCheck();
-    void originalChecked (OriginalAvailability availability, std::unique_ptr<audio::FrameSource> source);
+    void originalChecked (OriginalAvailability availability, std::unique_ptr<audio::FrameSource> source, bool rejected);
     void loadWhenPossible();
     void cancelPreparing();
 
