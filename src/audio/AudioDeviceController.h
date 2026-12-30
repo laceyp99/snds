@@ -45,9 +45,10 @@ struct DeviceStatus
     - Any device stop (switching device, losing it, an error) stops the transport at its
       position (PlaybackEngine::deviceStopped) and never resumes by itself. A new device rate
       or buffer size re-prepares the engine's resampler from aboutToStart.
-    - When the preferred device disappears the status becomes `lost`. When it returns (the
-      manager's device list changes, or reconnect() is called) it is reopened and the status
-      goes back to `running`; the transport stays paused at the same position.
+    - When the preferred device disappears another device is opened (`fallback`), or the status
+      becomes `lost` if there is none. When it returns (the manager's device list changes, or
+      reconnect() is called) it is reopened and the status goes back to `running`. The transport
+      stays paused at the same position each time.
 
     The manager is injected, so tests drive the same logic through a simulated device type.
 */
@@ -103,6 +104,7 @@ private:
     bool preferredIsAvailable() const;
     bool activeIsPreferred() const;
     void openPreferred();
+    void openFallback();
     void publish (DeviceStatus next);
     void rememberPreferred();
 
@@ -116,6 +118,7 @@ private:
     juce::String lastPersisted;
     bool userEditing = false;
     double lastFailedOpenMs = -1.0e9;
+    double lastFallbackMs = -1.0e9;
     std::vector<double> restartTimes; // automatic restarts in the last few seconds
     bool reopening = false;
     bool attached = false;
