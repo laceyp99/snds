@@ -31,6 +31,22 @@ it, so decoding, MP3 gapless trimming, publishing, and the package on disk are t
 music without the model. CI (`.github\workflows\windows.yml`) runs the format check, the Debug
 suite, and the Release C++ suite on `windows-2022` with the CPU environment and no model download.
 
+### Release ZIP
+
+For a version tag, the release workflow runs the same Windows checks and packages the app on
+a fresh runner. It extracts the ZIP outside the checkout and runs the included
+`scripts\bootstrap.ps1 -Compute cpu -SkipModel` with a fresh `SNDS_HOME`. This checks that the
+packaged worker installs and reports readiness without models. App launch and real separation
+still need manual review.
+
+To check a download, put the ZIP and its `.zip.sha256` file in the same folder and run this
+there in PowerShell, replacing the example version. A match returns `True`.
+
+```powershell
+$zip = 'SNDS-0.1.0-windows-x64.zip'
+(Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -eq (Get-Content -LiteralPath "$zip.sha256").Split(' ')[0]
+```
+
 ### Fixtures
 
 `testdata\` holds a tiny synthetic MP3 and a 10 s excerpt of an owner-supplied track as WAV and
@@ -50,7 +66,7 @@ These need something the normal suite does not assume. Each is skipped unless it
 | `SNDS_RENDER_GL_TESTS=1` | Real OpenGL context checks | Needs a GPU |
 | `SNDS_RENDER_FULLSCREEN_TESTS=1` | A real fullscreen window (covers the display briefly) | |
 | `SNDS_OVERSHOOT_PROBE=1` | Offline resampler diagnostics in `--filter "Visual validation: renderer failure and contention"` | Reports output peaks for bounded source samples, a polarity step and equal-rate bypass; deliberately constructed signals, no audio device |
-| `SNDS_SNAPSHOT_DIR=<folder>` | Writes images of the stem cards with `--filter Phase4Snapshots` | |
+| `SNDS_SNAPSHOT_DIR=<folder>` | Create the folder first. Writes stem card images with `--filter Phase4Snapshots` and the rejected original with `--filter "Visual panel"` | |
 | `SNDS_E2E_HOME=<folder>`, `SNDS_E2E_TRACK=<file>` | `snds_tests.exe --e2e`: the real worker and model end to end (import, prepare, cancel at each stage, reopen, missing original, Locate) | `SNDS_E2E_HOME` is a scratch data folder with both checkpoints under `models\` (the run `bootstrap.ps1` made with `SNDS_HOME` set to it); **also set `SNDS_HOME` to the same folder**, or the first check fails. Start each run with nothing in it but `models\`. Anything an earlier run left there, such as `cache\` or `settings.json`, fails the checks that count the prepared songs and expect a fresh import. The track is only read. `SNDS_E2E_TRACK=testdata\asking42much-excerpt.wav` runs it on the committed excerpt; the whole `--e2e` run takes about a minute on the development laptop's GPU (the excerpt itself prepares in 5 s on the GPU, 28 s on the CPU) |
 | `SNDS_E2E_CUDA=1` | The GPU part of `--e2e`: detection, GPU separation, forced CPU, an injected GPU failure and the explicit CPU retry | Needs a working NVIDIA GPU |
 | `SNDS_RUN_MODEL_TESTS=1` | Python: the real `htdemucs` and `beat_this` checkpoints | Reads installed checkpoints under `SNDS_HOME\models`, defaulting to `%LOCALAPPDATA%\snds\models`. `SNDS_TEST_MODEL_DIR` overrides only the Demucs checkpoint folder |

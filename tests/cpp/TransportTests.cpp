@@ -97,6 +97,8 @@ public:
         testPauseResume();
         testStop();
         testLoop();
+        testLoopOffAfterWrap();
+        testSeekDuringFinalRamp();
         testLoopSeamIsClickFree();
         testSeeksAreClickFree();
         testConcurrentControl();
@@ -350,6 +352,33 @@ private:
         append (rendered, renderOffline (engine, length * 2, 700));
         expect (engine.hasReachedEnd() && ! engine.isPlaying());
         expectEquals (static_cast<juce::int64> (engine.getPositionFrames()), static_cast<juce::int64> (length));
+    }
+
+    void testLoopOffAfterWrap()
+    {
+        beginTest ("Transport: turning off loop after a wrap finishes a lap longer than read-ahead");
+        PlaybackEngine engine;
+        expect (loadMarkers (engine));
+        engine.setLooping (true);
+        engine.play();
+        expect (! renderOffline (engine, songLength + rate, 512).timedOut);
+        engine.setLooping (false);
+        expect (! renderOffline (engine, songLength, 512).timedOut);
+        expect (engine.hasReachedEnd() && ! engine.isPlaying());
+        expect (engine.getPositionFrames() == songLength);
+    }
+
+    void testSeekDuringFinalRamp()
+    {
+        beginTest ("Transport: seeking within the last fade keeps playing from the target");
+        PlaybackEngine engine;
+        expect (loadMarkers (engine));
+        engine.play();
+        expect (! renderOffline (engine, songLength - 100, 512).timedOut);
+        engine.seek (rate);
+        renderOffline (engine, 512, 512);
+        expect (engine.isPlaying());
+        expectCleanStartAt (renderOffline (engine, 4000, 512), rate, "seek near end");
     }
 
     void testLoopSeamIsClickFree()

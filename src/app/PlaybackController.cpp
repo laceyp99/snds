@@ -17,6 +17,7 @@ struct PlaybackController::Prepared
     std::array<std::unique_ptr<audio::FrameSource>, 4> stems;
     std::unique_ptr<audio::FrameSource> original;
     OriginalAvailability availability;
+    bool originalRejected = false;
     juce::String error; // set when the stems cannot be played
 };
 
@@ -108,6 +109,7 @@ std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song,
         const auto reason =
             identity.ok() ? juce::String ("The original does not match the cached source content.") : identity.error;
         prepared->availability = { OriginalAvailability::Kind::unusable, reason };
+        prepared->originalRejected = true;
         logWarning ("Original A/B disabled for " + metadata.source.fileName + ": " + reason);
         return prepared;
     }
@@ -267,6 +269,9 @@ void PlaybackController::preparingFinished (std::shared_ptr<Prepared> prepared)
     }
 
     originalAvailability = prepared->availability;
+    if (prepared->originalRejected && onOriginalRejected)
+        onOriginalRejected (prepared->key, prepared->availability.reason);
+
     waiting = std::move (prepared);
     loadWhenPossible();
 }

@@ -270,6 +270,17 @@ private:
             stale.getChildFile ("song.json").replaceWithText ("{ not json");
             stale.getChildFile ("drums.wav").replaceWithText ("leftover");
 
+            second.session->importSong (other);
+            expect (second.waitFor (State::awaitingArtwork));
+            second.session->cancel();
+            expectEquals (stale.getChildFile ("drums.wav").loadFileAsString(), juce::String ("leftover"));
+
+            second.mode = "disk-full";
+            expect (second.importAndPrepare (other));
+            expect (second.session->status().state == State::failed);
+            expectEquals (stale.getChildFile ("drums.wav").loadFileAsString(), juce::String ("leftover"));
+
+            second.mode = "publish";
             expect (second.importAndPrepare (other));
             expect (second.session->openSong().has_value());
             expect (second.sawState (State::awaitingArtwork), "a replacement needs the artwork decision");
@@ -316,7 +327,7 @@ private:
                 expectEquals (rig.session->openSong()->song().worker.device, juce::String ("cpu"));
         }
 
-        beginTest ("cache_conflict removes the unusable entry and offers to prepare again");
+        beginTest ("cache_conflict preserves the unusable entry and offers to prepare again");
         {
             Rig rig (*this, "conflict");
             const auto wav = writeWav (workRoot.child ("music\\conflict.wav"), 350.0);
@@ -327,8 +338,7 @@ private:
             expect (status.state == State::failed);
             expectEquals (status.failureCode, juce::String ("cache_conflict"));
             expect (status.canRetry);
-            expect (status.headline.contains ("removed"), status.headline);
-            expect (! rig.cache.findEntry (key).has_value(), "the conflicting entry is gone");
+            expect (rig.cache.findEntry (key).has_value(), "the conflicting entry is preserved");
 
             rig.mode = "publish";
             rig.session->retry();
@@ -359,6 +369,29 @@ private:
             expect (rig.cache.listJobs().size() == 1, "kept for diagnosis");
             expect (! rig.cache.listJobs()[0].active, "but no longer owned by a running job");
             expect (rig.cache.listPlayableEntries().empty());
+        }
+
+        beginTest ("After a preparation timeout the same inputs can be retried, including on CPU after CUDA");
+        for (const bool cpu : { false, true })
+        {
+            Rig rig (*this, cpu ? "hang" : "hang-cuda");
+            rig.forceCpu = cpu;
+            rig.environment.prepareTimeoutMs = 2000;
+            rig.session = std::make_unique<SongSession> (rig.environment);
+            expect (rig.importAndPrepare (writeWav (workRoot.child ("music\\timeout.wav"), 280.0)));
+            const auto status = rig.session->status();
+            expectEquals (status.failureCode, juce::String ("timeout"));
+            expect (status.canRetry);
+            expect (status.canRetryOnCpu == ! cpu);
+            expect (status.guidance.contains ("CPU") == ! cpu);
+            rig.mode = "publish";
+            if (cpu)
+                rig.session->retry();
+            else
+                rig.session->retryOnCpu();
+
+            expect (rig.waitFor (State::idle));
+            expect (rig.session->openSong() && rig.session->openSong()->song().worker.device == "cpu");
         }
 
         beginTest ("A worker that cannot be started points at the bootstrap script");

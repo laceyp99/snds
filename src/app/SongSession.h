@@ -70,7 +70,7 @@ struct SessionStatus
 
     bool canCancel = false;
     bool canRetry = false;      // prepare again with the same inputs
-    bool canRetryOnCpu = false; // the worker suggested retry_cpu
+    bool canRetryOnCpu = false; // retry_cpu suggested by the worker, or a timeout off the CPU
 
     /** True in the status published when a song was just prepared by the worker (as opposed to
         opened from the library): the UI shows a ready notification. */
@@ -110,8 +110,8 @@ struct SessionEnvironment
         -> else: ask for the artwork decision -> provideArtwork -> `prepare` in the worker
            (stages, progress, Cancel) -> open the published package
 
-    A non-playable entry in the way (incompatible, corrupt) is removed through the CacheStore
-    before preparing; a cache_conflict from the worker removes it and offers to try again.
+    A non-playable entry stays in place until the replacement verifies. A cache conflict
+    offers a retry without deleting the conflicting folder.
     Opening a package never needs the original: when it is missing the song opens with
     originalAvailable false, and locateOriginal accepts only a file with the same fingerprint.
 
@@ -150,6 +150,9 @@ public:
 
     /** Opens a complete cache entry by key without a source file. */
     void openCached (const juce::String& key);
+
+    /** Playback rejected the original after the initial size check. Keep the stems open for Locate. */
+    bool rejectOriginal (const juce::String& key, const juce::String& reason);
 
     /** For the open song when its original is missing: accepts the file only if its size and
         SHA-256 are those of the original. */
@@ -191,7 +194,6 @@ private:
                     std::optional<std::pair<double, juce::String>> preparedNow = std::nullopt);
     void locateFinished (const FingerprintResult& result, const juce::File& candidate);
     void releaseJob (bool deleteFolder);
-    juce::Result removeNonPlayableEntry (const juce::String& key);
 
     SessionEnvironment env;
     SessionStatus currentStatus;
