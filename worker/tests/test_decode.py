@@ -84,6 +84,26 @@ def test_truncated_mp3_decode_is_rejected(tmp_path: Path) -> None:
     assert error.value.code == "decode_failed"
 
 
+@pytest.mark.parametrize(("seconds", "accepted"), [(8.0, True), (11.0, False)])
+def test_mp3_length_limit_ignores_large_tags(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, seconds: float, accepted: bool
+) -> None:
+    monkeypatch.setattr(decode, "MAX_DURATION_SECONDS", 10)
+    path = tmp_path / "a.mp3"
+    silent_frame = b"\xff\xfb\x90\x00" + bytes(413)  # 1152 samples at 44.1 kHz and 128 kbps
+    tag_size = 1 << 20
+    tag = b"ID3\x04\x00\x00" + bytes(tag_size >> shift & 0x7F for shift in (21, 14, 7, 0))
+    path.write_bytes(tag + bytes(tag_size) + silent_frame * round(seconds * 44_100 / 1152))
+    assert sf.info(str(path)).duration > 10  # libsndfile counts the tag as audio
+
+    if accepted:
+        decoded = decode.decode_source(path, CancelToken(), noop)
+        assert abs(decoded.frames - seconds * 44_100) < 3 * 1152
+    else:
+        with pytest.raises(JobFailure, match="30 minutes"):
+            decode.decode_source(path, CancelToken(), noop)
+
+
 def test_verify_source_reports_progress_and_polls_cancellation(tmp_path: Path) -> None:
     path = write_wav(tmp_path / "a.wav", 44_100, 3.0)
     seen: list[float] = []
