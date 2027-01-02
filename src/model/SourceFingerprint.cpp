@@ -14,6 +14,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <mutex>
+#include <thread>
 #include <vector>
 
 namespace snds
@@ -114,7 +116,8 @@ juce::String SourceFingerprint::cacheKey() const
 
 FingerprintResult computeFingerprint (const juce::File& file,
                                       const std::function<void (juce::int64, juce::int64)>& progress,
-                                      const std::function<bool()>& shouldCancel)
+                                      const std::function<bool()>& shouldCancel,
+                                      std::optional<juce::int64> requiredSize)
 {
     FingerprintResult result;
 
@@ -133,6 +136,10 @@ FingerprintResult computeFingerprint (const juce::File& file,
                          + " could not be opened. Check that it exists and is not locked by another program.");
 
     const auto total = stream.getTotalLength();
+
+    if (requiredSize && total != *requiredSize)
+        return fail (FingerprintResult::Status::wrongSize, file.getFileName() + " has a different size.");
+
     Sha256 sha;
 
     if (! sha.isValid())
@@ -204,17 +211,23 @@ struct FingerprintJob::Shared : std::enable_shared_from_this<FingerprintJob::Sha
     std::function<void (juce::int64, juce::int64)> onProgress;
     std::function<void (const FingerprintResult&)> onFinished;
     Dispatcher dispatcher;
+    std::optional<juce::int64> requiredSize;
 
-    std::atomic<bool> cancelRequested { false };
-    std::atomic<bool> detached { false };
-    std::atomic<bool> finished { false };
+    std::mutex mutex;
+    std::atomic<bool> abandoned { false }; // set under the mutex
 
     void post (std::function<void()> work)
     {
+        // Under the lock: once the job is destroyed, the dispatcher is not used.
+        const std::lock_guard<std::mutex> lock (mutex);
+
+        if (abandoned)
+            return;
+
         dispatcher (
             [self = shared_from_this(), work = std::move (work)]
             {
-                if (! self->detached)
+                if (! self->abandoned)
                     work();
             });
     }
@@ -232,9 +245,9 @@ struct FingerprintJob::Shared : std::enable_shared_from_this<FingerprintJob::Sha
                             onProgress (done, total);
                     });
             },
-            [this] { return cancelRequested.load(); });
+            [this] { return abandoned.load(); },
+            requiredSize);
 
-        finished = true;
         post (
             [this, result]
             {
@@ -247,7 +260,8 @@ struct FingerprintJob::Shared : std::enable_shared_from_this<FingerprintJob::Sha
 FingerprintJob::FingerprintJob (juce::File file,
                                 std::function<void (juce::int64, juce::int64)> onProgress,
                                 std::function<void (const FingerprintResult&)> onFinished,
-                                Dispatcher dispatcher)
+                                Dispatcher dispatcher,
+                                std::optional<juce::int64> requiredSize)
     : shared (std::make_shared<Shared>())
 {
     shared->file = std::move (file);
@@ -256,23 +270,13 @@ FingerprintJob::FingerprintJob (juce::File file,
     shared->dispatcher = dispatcher != nullptr ? std::move (dispatcher)
                                                : Dispatcher ([] (std::function<void()> work)
                                                              { juce::MessageManager::callAsync (std::move (work)); });
-    worker = std::thread ([state = shared.get()] { state->run(); });
+    shared->requiredSize = requiredSize;
+    std::thread ([state = shared] { state->run(); }).detach();
 }
 
 FingerprintJob::~FingerprintJob()
 {
-    shared->detached = true;
-    shared->cancelRequested = true;
-    worker.join();
-}
-
-void FingerprintJob::cancel()
-{
-    shared->cancelRequested = true;
-}
-
-bool FingerprintJob::isRunning() const
-{
-    return ! shared->finished;
+    const std::lock_guard<std::mutex> lock (shared->mutex);
+    shared->abandoned = true;
 }
 } // namespace snds

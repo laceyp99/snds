@@ -261,35 +261,28 @@ private:
             expect (! done.empty() && done.back() == file.getSize());
         }
 
-        beginTest ("Cancelling a job reports cancelled");
+        beginTest ("Once a job is destroyed neither its callbacks nor its dispatcher are used, whenever that happens");
         {
-            const auto bigger = writeRandomFile (temp.child ("bigger.bin"), 48 * 1024 * 1024, 5);
-            Queue queue;
-            std::optional<FingerprintResult> result;
-            FingerprintJob job (bigger, {}, [&] (const FingerprintResult& r) { result = r; }, queue.dispatcher());
-            job.cancel();
-            expect (queue.pumpUntil ([&] { return result.has_value(); }, 30000));
-            expect (result && (result->status == Status::cancelled || result->ok()), "cancelled (or already done)");
-        }
+            int late = 0;
 
-        beginTest ("Destroying a running job stops it quickly and delivers nothing afterwards");
-        {
-            const auto bigger = temp.child ("bigger.bin");
-            Queue queue;
-            bool delivered = false;
-            const auto before = juce::Time::getMillisecondCounterHiRes();
-
+            for (int i = 0; i < 100; ++i)
             {
-                FingerprintJob job (
-                    bigger,
-                    [&] (juce::int64, juce::int64) { delivered = true; },
-                    [&] (const FingerprintResult&) { delivered = true; },
-                    queue.dispatcher());
+                // Destroyed right after the job: AddressSanitizer reports any later use.
+                auto queue = std::make_unique<Queue>();
+                bool destroyed = false;
+                auto job = std::make_unique<FingerprintJob> (
+                    file,
+                    [&] (juce::int64, juce::int64) { late += destroyed ? 1 : 0; },
+                    [&] (const FingerprintResult&) { late += destroyed ? 1 : 0; },
+                    queue->dispatcher());
+
+                queue->pumpUntil ([] { return false; }, i % 20);
+                job.reset();
+                destroyed = true;
+                queue->pumpUntil ([] { return true; }, 0);
             }
 
-            expect (juce::Time::getMillisecondCounterHiRes() - before < 10000.0);
-            queue.pumpUntil ([] { return false; }, 50);
-            expect (! delivered);
+            expectEquals (late, 0);
         }
     }
 };

@@ -37,6 +37,10 @@ juce::String readyHeadline (const SongMetadata& song)
 /** How long opening a song waits for the original to be found: about a frame. */
 constexpr int lookupGraceMs = 20;
 
+/** How many reads of source files may be running at once, counting cancelled ones still stuck on a
+    drive or network share that does not answer. */
+constexpr int maxChecks = 8;
+
 struct FailureText
 {
     juce::String headline;
@@ -261,6 +265,20 @@ void SongSession::dismissFailure()
 }
 
 //==============================================================================
+/** Fails the operation if too many cancelled checks still hang, so retrying against a dead share cannot
+    pile up threads without limit. */
+bool SongSession::canStartCheck()
+{
+    if (checkToken.use_count() - 1 < maxChecks)
+        return true;
+
+    fail ("SNDS is still waiting for files it tried to read earlier.",
+          "The drive or network share they are on does not answer.",
+          guidanceForCode ("storage_not_answering"),
+          "storage_not_answering");
+    return false;
+}
+
 void SongSession::importSong (const juce::File& source)
 {
     if (currentStatus.isBusy())
@@ -270,6 +288,9 @@ void SongSession::importSong (const juce::File& source)
     context->source = source;
     context->songName = source.getFileName();
 
+    if (! canStartCheck())
+        return;
+
     SessionStatus status;
     status.state = SessionState::checking;
     status.songName = context->songName;
@@ -277,9 +298,9 @@ void SongSession::importSong (const juce::File& source)
     status.canCancel = true;
     publish (std::move (status));
 
-    validation = std::make_unique<AsyncTask<Validated>> (
+    validation = std::make_unique<AbandonableTask<Validated>> (
         env.dispatcher,
-        [source]
+        [source, token = checkToken]
         {
             Validated result;
             result.import = validateSourceFile (source);
@@ -296,9 +317,6 @@ void SongSession::validationFinished (Validated validated)
 {
     validation.reset();
 
-    if (context->cancelRequested)
-        return backToIdle ("Import cancelled.");
-
     if (! validated.import.accepted())
         return fail ("This file can't be imported.", validated.import.message, {}, "import_rejected");
 
@@ -314,7 +332,7 @@ void SongSession::validationFinished (Validated validated)
             status.progress = total > 0 ? static_cast<double> (done) / static_cast<double> (total) : -1.0;
             publish (std::move (status));
         },
-        [this] (const FingerprintResult& result) { fingerprintFinished (result); },
+        [this, token = checkToken] (const FingerprintResult& result) { fingerprintFinished (result); },
         env.dispatcher);
 
     auto status = currentStatus;
@@ -326,9 +344,6 @@ void SongSession::validationFinished (Validated validated)
 void SongSession::fingerprintFinished (const FingerprintResult& result)
 {
     fingerprint.reset();
-
-    if (result.status == FingerprintResult::Status::cancelled || context->cancelRequested)
-        return backToIdle ("Import cancelled.");
 
     if (! result.ok())
         return fail ("This file can't be read.", result.error, {}, "fingerprint_failed");
@@ -484,11 +499,9 @@ void SongSession::cancel()
     switch (currentStatus.state)
     {
         case SessionState::checking:
-            context->cancelRequested = true;
-
-            if (fingerprint != nullptr)
-                fingerprint->cancel();
-
+            validation.reset();
+            fingerprint.reset();
+            backToIdle ("Import cancelled.");
             break;
 
         case SessionState::awaitingArtwork:
@@ -512,9 +525,8 @@ void SongSession::cancel()
         }
 
         case SessionState::locating:
-            if (locating != nullptr)
-                locating->cancel();
-
+            locating.reset();
+            backToIdle ("Locate cancelled.");
             break;
 
         case SessionState::idle:
@@ -824,21 +836,10 @@ void SongSession::locateOriginal (const juce::File& candidate)
     if (currentStatus.isBusy() || ! opened.has_value() || opened->originalAvailable)
         return;
 
-    const auto& metadata = opened->song();
-
-    if (! candidate.existsAsFile() || candidate.getSize() != metadata.source.sizeBytes)
-    {
-        context.reset();
-        return fail (
-            "That is not the original of this song.",
-            candidate.getFileName()
-                + (candidate.existsAsFile() ? " has a different size than " : " was not found; the original is ")
-                + metadata.source.fileName + ".",
-            "Choose the exact file this song was made from.",
-            "locate_mismatch");
-    }
-
     context.reset();
+
+    if (! canStartCheck())
+        return;
 
     SessionStatus status;
     status.state = SessionState::locating;
@@ -855,19 +856,23 @@ void SongSession::locateOriginal (const juce::File& candidate)
             s.progress = total > 0 ? static_cast<double> (done) / static_cast<double> (total) : -1.0;
             publish (std::move (s));
         },
-        [this, candidate] (const FingerprintResult& result) { locateFinished (result, candidate); },
-        env.dispatcher);
+        [this, candidate, token = checkToken] (const FingerprintResult& result) { locateFinished (result, candidate); },
+        env.dispatcher,
+        opened->song().source.sizeBytes);
 }
 
 void SongSession::locateFinished (const FingerprintResult& result, const juce::File& candidate)
 {
     locating.reset();
 
-    if (result.status == FingerprintResult::Status::cancelled)
-        return backToIdle ("Locate cancelled.");
+    if (result.status == FingerprintResult::Status::wrongSize)
+        return fail ("That is not the original of this song.",
+                     candidate.getFileName() + " has a different size than " + opened->song().source.fileName + ".",
+                     "Choose the exact file this song was made from.",
+                     "locate_mismatch");
 
     if (! result.ok())
-        return fail ("That file can't be read.", result.error, {}, "fingerprint_failed");
+        return fail ("That file can't be read.", result.error, {}, "locate_mismatch"); // offers Locate again
 
     if (! opened || result.fingerprint.cacheKey() != opened->entry.key)
         return fail ("That is not the original of this song.",
