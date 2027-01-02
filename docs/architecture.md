@@ -141,6 +141,15 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
   The original may be on slow or disconnected storage, so nothing waits for this task: leaving the song
   or closing the app cancels it, which closes its own copies of the stem files at once, and its thread
   ends by itself when the pending read returns.
+- **Seeking in an MP3 original**: `IndexedMp3Reader` wraps JUCE's MP3 reader, which can only find a
+  position by parsing every frame before it. It lists where each frame starts (in 256 KB reads, as far as
+  seeks need) and starts a decoder a few frames before the target, with the earlier bytes that frame
+  depends on (the bit reservoir). Positions are those of decoding from the first frame, which is what the
+  worker's stems are aligned to. The list ends at anything it cannot account for (junk
+  between frames, a change of sample rate or channel count, free format, a missing reservoir); targets
+  past that, and files with bytes other than one ID3v2 tag before the audio, use JUCE's own reader.
+  Data that cannot be read is a failed read, not silence that looks like audio. The next read opens the
+  file anew and keeps the list, so a share that comes back plays in the right place.
 - **Views, not logic, in the UI**: `TransportBar` polls `PlaybackController::view()` at 20 Hz.
   States: unloaded, preparing (also "waiting for an audio device"), ready, playing, paused,
   failed (a stem is unusable or its size differs from `song.json`); orthogonally the original is

@@ -72,6 +72,8 @@ snds_target_sources(snds_core
     src/audio/AudioDeviceController.h
     src/audio/FrameSource.cpp
     src/audio/FrameSource.h
+    src/audio/IndexedMp3Reader.cpp
+    src/audio/IndexedMp3Reader.h
     src/audio/Mp3Gapless.cpp
     src/audio/Mp3Gapless.h
     src/audio/OriginalAlignment.cpp
@@ -258,6 +260,7 @@ snds_target_sources(snds_tests
     tests/cpp/LoggingTests.cpp
     tests/cpp/MixResetTests.cpp
     tests/cpp/MixUiTests.cpp
+    tests/cpp/IndexedMp3Tests.cpp
     tests/cpp/OriginalTests.cpp
     tests/cpp/Phase3ValidationTests.cpp
     tests/cpp/Phase4ValidationTests.cpp

@@ -6,6 +6,23 @@
 
 namespace snds::audio
 {
+/** One MPEG Layer III frame header (MPEG-1, 2 and 2.5). */
+struct Mp3FrameHeader
+{
+    bool valid = false; // false for other layers, free format and reserved values
+    bool mpeg1 = false;
+    bool crc = false; // two checksum bytes sit between the header and the side information
+    bool padded = false;
+    int sampleRate = 0;
+    int channels = 0;
+    int samplesPerFrame = 0;
+    int sideInfoBytes = 0;
+    int frameBytes = 0; // the whole frame, header included
+};
+
+/** Parses the four bytes at `p`. */
+Mp3FrameHeader parseMp3FrameHeader (const std::uint8_t* p);
+
 /** What the first frame of an MP3 says about encoder delay and padding.
 
     LAME writes an "Info" (CBR) or "Xing" (VBR) frame first; its extension holds the encoder
