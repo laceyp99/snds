@@ -95,7 +95,25 @@ Opening a package never needs the original. `OpenSong::originalAvailable` is tru
 is found (the file just imported, a remembered location, or `source.path`) and still has the
 recorded size; otherwise the song opens with the stems usable, Original A/B marked unavailable,
 and `Locate Original...`. `locateOriginal` accepts a file only when its size and SHA-256 match the
-cache key. `Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
+cache key.
+
+The original can be on a network share that no longer answers (Windows takes about 21 seconds to give
+up), so it is looked for on a background thread, never on the message thread:
+
+```text
+openEntry -> start the lookup -> wait at most 20 ms for it
+   answered in time -> onSongOpened with the original available or missing (a normal disk)
+   not yet          -> onSongOpened with originalPending: the stems load, the original is "checking"
+                       -> later: onOriginalResolved, available or missing
+```
+
+The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the thread, and
+its answer is dropped. Opening another song, closing the song, locating the original by hand and
+quitting all abandon it. `PlaybackController::originalResolved` checks an original that was found late
+in the background while the stems stay playable, then adds it at the current playhead without touching
+the mix; if the song is playing it carries on.
+
+`Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
 
 The UI (`ui/ImportPanel`, `ui/SongPanel`, `ui/ArtworkConfirmationPanel`) displays
 `SessionStatus` / `OpenSong` and forwards user actions; it holds no flow logic.
@@ -522,6 +540,7 @@ tier names and `rendering::causeName` text, which shows a dismissable notice and
 - `settings.json` holds up to 20 references under `recentSongs`: cache key, title, and the last place the original was seen. No mix, playhead or playback state is stored. Entries whose key is not a plain folder name are dropped on load.
 - `MainComponent` records a song every time one opens (library, import, or locate), newest first. When an open cannot find the original, the earlier path is kept.
 - Each row's state comes from two facts: a playable cache entry for its key, and an original file that exists. A playable entry always wins, so a prepared song opens from the cache whether or not its original moved (`ready`, `originalMoved`). Only a song with no usable entry is prepared again (`needsPreparing`), and only if its original exists; otherwise the row is `missing` and offers Locate or Remove.
+- The rows are built on an `AbandonableTask`, because looking for the originals can hang on a network share. Closing the window does not wait for it, but the list appears only when every original has answered.
 - Locate on a prepared song opens it and lets `SongSession::locateOriginal` check the file's size and SHA-256; on an unprepared song it imports the chosen file. Remove only forgets the reference; it never touches the cache (cache management is a separate screen).
 - The list shows recents only. Songs prepared before this feature appear again once they are opened or imported (an import of a prepared file is a cache hit, not a new preparation).
 

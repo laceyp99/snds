@@ -188,6 +188,7 @@ void PlaybackController::cancelPreparing()
 
     task.reset(); // waits for the background work; it checks the flag and returns quickly
     cancelFlag.reset();
+    lateOriginal.reset();
 }
 
 void PlaybackController::setSong (const std::optional<OpenSong>& song)
@@ -234,8 +235,8 @@ void PlaybackController::startPreparing (const OpenSong& song, std::int64_t keep
 {
     loadState = PlaybackState::preparing;
     failure = {};
-    originalAvailability = { song.originalAvailable ? OriginalAvailability::Kind::checking
-                                                    : OriginalAvailability::Kind::missing,
+    originalAvailability = { song.originalMissing() ? OriginalAvailability::Kind::missing
+                                                    : OriginalAvailability::Kind::checking,
                              song.originalNote };
     announce();
 
@@ -243,7 +244,60 @@ void PlaybackController::startPreparing (const OpenSong& song, std::int64_t keep
     task = std::make_unique<AsyncTask<std::shared_ptr<Prepared>>> (
         dispatcher,
         [song, keepFrame, flag = cancelFlag] { return prepare (song, keepFrame, flag); },
-        [this] (std::shared_ptr<Prepared> prepared) { preparingFinished (std::move (prepared)); });
+        [this, pending = song.originalPending] (std::shared_ptr<Prepared> prepared)
+        {
+            if (pending)
+                prepared->availability = originalAvailability; // whatever is known by now
+
+            preparingFinished (std::move (prepared));
+            checkLateOriginal();
+        });
+}
+
+void PlaybackController::originalResolved (const OpenSong& song)
+{
+    if (songKey != song.entry.key || loadState == PlaybackState::failed)
+        return;
+
+    originalAvailability = { song.originalAvailable ? OriginalAvailability::Kind::checking
+                                                    : OriginalAvailability::Kind::missing,
+                             song.originalNote };
+
+    if (song.originalAvailable)
+        lateOriginal = song;
+
+    checkLateOriginal();
+    announce();
+}
+
+void PlaybackController::checkLateOriginal()
+{
+    if (! lateOriginal || task != nullptr || loadState == PlaybackState::failed)
+        return; // while the stems are still opening, this runs again when they are done
+
+    const auto song = *std::exchange (lateOriginal, std::nullopt);
+    cancelFlag = std::make_shared<std::atomic<bool>> (false);
+    task = std::make_unique<AsyncTask<std::shared_ptr<Prepared>>> (
+        dispatcher,
+        [song, flag = cancelFlag] { return prepare (song, 0, flag); },
+        [this] (std::shared_ptr<Prepared> prepared)
+        {
+            // The song may have been played since: carry on from where it is now.
+            const bool wasPlaying = engine.isPlaying();
+            const bool wasStarted = startedSinceLoad;
+            prepared->keepFrame = engineHasSong ? engine.getPositionFrames() : 0;
+            preparingFinished (std::move (prepared));
+
+            if (engineHasSong && waiting == nullptr)
+            {
+                startedSinceLoad = wasStarted;
+
+                if (wasPlaying)
+                    engine.play();
+
+                announce();
+            }
+        });
 }
 
 void PlaybackController::preparingFinished (std::shared_ptr<Prepared> prepared)

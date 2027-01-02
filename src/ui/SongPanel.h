@@ -43,6 +43,9 @@ public:
     /** Shows the song, or the empty state for nullopt. */
     void setSong (const std::optional<OpenSong>& song);
 
+    /** The open song's original turned out to be available or missing: shows or hides Locate Original. */
+    void updateOriginal (const OpenSong& resolved);
+
     /** Called when the user asks to locate the original (the button is shown only when it is missing). */
     std::function<void()> onLocateOriginal;
 
