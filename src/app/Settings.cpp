@@ -1,5 +1,12 @@
 #include "app/Settings.h"
 
+#include "app/Logging.h"
+
+#include <chrono>
+#include <condition_variable>
+#include <mutex>
+#include <optional>
+
 namespace snds
 {
 namespace
@@ -11,23 +18,145 @@ const juce::Identifier audioDeviceKey ("audioDevice");
 const juce::Identifier recentSongsKey ("recentSongs");
 } // namespace
 
-Settings::Settings (juce::File settingsFile)
-    : file (std::move (settingsFile)),
-      values (new juce::DynamicObject())
+/** Writes the file. `write` and the members it uses belong to whichever thread is saving: the
+    background one while a save is pending or `busy`, else the message thread. */
+struct Settings::Writer
 {
+    struct Save
+    {
+        juce::String text, failureMessage;
+    };
+
+    explicit Writer (const juce::File& settingsFile)
+        : file (settingsFile)
+    {
+    }
+
+    juce::Result write (const juce::String& text)
+    {
+        lastBackup = juce::File();
+
+        if (backupBeforeSave && file.existsAsFile())
+        {
+            auto backup = file.getSiblingFile (file.getFileName() + ".bak");
+
+            if (backup.exists())
+                backup = backup.getNonexistentSibling();
+
+            if (! file.copyFileTo (backup))
+                return juce::Result::fail ("Could not back up " + file.getFullPathName() + " to "
+                                           + backup.getFullPathName() + ".");
+
+            lastBackup = backup;
+        }
+
+        if (const auto created = file.getParentDirectory().createDirectory(); created.failed())
+            return created;
+
+        const juce::TemporaryFile temporary (file);
+
+        if (! temporary.getFile().replaceWithText (text))
+            return juce::Result::fail ("Could not write " + temporary.getFile().getFullPathName() + ".");
+
+        if (! temporary.overwriteTargetFileWithTemporary())
+            return juce::Result::fail ("Could not replace " + file.getFullPathName() + ".");
+
+        backupBeforeSave = false;
+        return juce::Result::ok();
+    }
+
+    void run()
+    {
+        std::unique_lock lock (mutex);
+
+        for (;;)
+        {
+            changed.wait (lock, [this] { return quit || pending.has_value(); });
+
+            if (quit)
+                return;
+
+            const auto save = std::move (*pending);
+            pending.reset();
+            busy = true;
+
+            lock.unlock();
+            const auto result = write (save.text);
+            lock.lock();
+
+            // Logged under the lock: once the owner has given up, the log may be gone.
+            if (result.failed() && ! quit)
+                logWarning (save.failureMessage + result.getErrorMessage());
+
+            busy = false;
+            changed.notify_all();
+        }
+    }
+
+    bool isIdle() const { return ! busy && ! pending.has_value(); }
+
+    void waitUntilIdle()
+    {
+        std::unique_lock lock (mutex);
+        changed.wait (lock, [this] { return isIdle(); });
+    }
+
+    const juce::File file; // its own copy: JUCE strings are not safe to share between threads
+    bool backupBeforeSave = false;
+    juce::File lastBackup;
+
+    std::mutex mutex; // guards the rest
+    std::condition_variable changed;
+    std::optional<Save> pending;
+    bool busy = false;
+    bool quit = false;
+};
+
+Settings::Settings (juce::File settingsFile, int exitLimitMs)
+    : file (std::move (settingsFile)),
+      exitLimit (exitLimitMs),
+      values (new juce::DynamicObject()),
+      writer (std::make_shared<Writer> (juce::File (file)))
+{
+}
+
+Settings::~Settings()
+{
+    if (! thread.joinable())
+        return;
+
+    bool finished = false;
+
+    {
+        std::unique_lock lock (writer->mutex);
+        finished =
+            writer->changed.wait_for (lock, std::chrono::milliseconds (exitLimit), [this] { return writer->isIdle(); });
+        writer->quit = true;
+        writer->changed.notify_all();
+    }
+
+    if (finished)
+    {
+        thread.join();
+        return;
+    }
+
+    thread.detach();
+    logWarning ("Gave up saving settings: the disk did not answer. The newest changes were not saved.");
 }
 
 Settings::LoadResult Settings::load()
 {
+    writer->waitUntilIdle();
     values = new juce::DynamicObject();
-    backupBeforeSave = false;
+    writer->backupBeforeSave = false;
 
     if (! file.exists())
         return {};
 
     const auto unusable = [this] (LoadStatus status, const juce::String& problem)
     {
-        backupBeforeSave = true;
+        writer->backupBeforeSave = true;
         return LoadResult {
             status, { problem + " Using default settings; the file will be backed up before SNDS saves settings." }
         };
@@ -86,24 +215,8 @@ Settings::LoadResult Settings::load()
     return result;
 }
 
-juce::Result Settings::save()
+juce::String Settings::toText() const
 {
-    lastBackup = juce::File();
-
-    if (backupBeforeSave && file.existsAsFile())
-    {
-        auto backup = file.getSiblingFile (file.getFileName() + ".bak");
-
-        if (backup.exists())
-            backup = backup.getNonexistentSibling();
-
-        if (! file.copyFileTo (backup))
-            return juce::Result::fail ("Could not back up " + file.getFullPathName() + " to " + backup.getFullPathName()
-                                       + ".");
-
-        lastBackup = backup;
-    }
-
     juce::DynamicObject::Ptr output (new juce::DynamicObject());
     output->setProperty (formatKey, formatName);
     output->setProperty (versionKey, formatVersion);
@@ -112,19 +225,30 @@ juce::Result Settings::save()
         if (property.name != formatKey && property.name != versionKey)
             output->setProperty (property.name, property.value);
 
-    if (const auto created = file.getParentDirectory().createDirectory(); created.failed())
-        return created;
+    return juce::JSON::toString (juce::var (output.get())) + "\n";
+}
 
-    const juce::TemporaryFile temporary (file);
+juce::Result Settings::save()
+{
+    writer->waitUntilIdle();
+    return writer->write (toText());
+}
 
-    if (! temporary.getFile().replaceWithText (juce::JSON::toString (juce::var (output.get())) + "\n"))
-        return juce::Result::fail ("Could not write " + temporary.getFile().getFullPathName() + ".");
+void Settings::saveInBackground (const juce::String& failureMessage)
+{
+    auto text = toText();
 
-    if (! temporary.overwriteTargetFileWithTemporary())
-        return juce::Result::fail ("Could not replace " + file.getFullPathName() + ".");
+    const std::lock_guard lock (writer->mutex);
+    writer->pending = Writer::Save { std::move (text), failureMessage };
+    writer->changed.notify_all();
 
-    backupBeforeSave = false;
-    return juce::Result::ok();
+    if (! thread.joinable())
+        thread = std::thread ([shared = writer] { shared->run(); });
+}
+
+const juce::File& Settings::getLastBackup() const noexcept
+{
+    return writer->lastBackup;
 }
 
 bool Settings::getForceCpu() const

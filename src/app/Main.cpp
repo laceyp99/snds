@@ -115,6 +115,7 @@ public:
     {
         mainWindow.reset(); // closes the audio dialog and unloads the engine before the device goes
         audio.reset();
+        settings.reset(); // finishes unsaved settings while the log is still open
         juce::LookAndFeel::setDefaultLookAndFeel (nullptr);
         logInfo ("SNDS exiting");
         juce::Logger::setCurrentLogger (nullptr);

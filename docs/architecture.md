@@ -19,6 +19,11 @@ are in `docs/protocol.md`.
   stdout reader, one stderr reader. Events reach the owner through a dispatcher (the message
   thread by default), in order, and never after the owner is destroyed. The destructor terminates
   the process tree and joins, which takes milliseconds.
+- `Settings` writes `settings.json` on one background thread, started by the first save and kept until
+  the app closes, so a file that another program holds, or a slow disk, never stops the window. A save
+  that has not started yet is replaced by a newer one. A failure is logged as a warning and the next
+  change tries again. Closing the app waits up to 5 s for unfinished saves; after that the changes made
+  since the last finished save are lost and the file keeps its earlier contents.
 - The audio thread never touches files, logging, the worker, or the cache.
 
 ## Worker process model (`src/app/WorkerProcess.*`)

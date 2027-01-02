@@ -16,9 +16,7 @@ AudioService::AudioService (Settings* settingsToUse)
             return;
 
         settings->setAudioDeviceState (stateXml);
-
-        if (const auto saved = settings->save(); saved.failed())
-            logWarning ("Could not save the audio device choice: " + saved.getErrorMessage());
+        settings->saveInBackground ("Could not save the audio device choice: ");
     };
 }
 
