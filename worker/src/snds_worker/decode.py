@@ -189,6 +189,11 @@ def check_mp3_complete(data: bytes, decoded_frames: int) -> None:
 # --- Decoding ------------------------------------------------------------------------------
 
 
+def _check_duration(frames: int, sample_rate: int) -> None:
+    if frames > sample_rate * MAX_DURATION_SECONDS:
+        raise _unsupported("This file exceeds 30 minutes. Trim it to 30 minutes or less.")
+
+
 def _unsupported(message: str, details: str | None = None) -> JobFailure:
     return JobFailure("source_unsupported", message, details=details)
 
@@ -226,8 +231,10 @@ def inspect_source(stream: BinaryIO) -> tuple[str, Any]:
             f"This file has a {info.samplerate} Hz sample rate; "
             f"{MIN_SAMPLE_RATE} to {MAX_SAMPLE_RATE} Hz is supported."
         )
-    if info.frames > info.samplerate * MAX_DURATION_SECONDS:
-        raise _unsupported("This file exceeds 30 minutes. Trim it to 30 minutes or less.")
+    # An MP3 without a length header only has an estimate here, which counts large tags (artwork) as
+    # audio. decode_source checks the real length instead.
+    if container == "wav":
+        _check_duration(info.frames, info.samplerate)
     return container, info
 
 
@@ -275,6 +282,7 @@ def decode_source(stream: BinaryIO, token: CancelToken, progress: Progress) -> D
                     break
                 blocks.append(block)
                 total += len(block)
+                _check_duration(total, info.samplerate)
                 progress(min(1.0, total / expected))
     except OSError as error:
         raise JobFailure(
