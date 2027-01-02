@@ -217,7 +217,9 @@ class DemucsSeparator:
             )[0]
             if self._device.type == "cuda":
                 torch.cuda.synchronize(self._device)
-            stems = (estimate.cpu() * std + mean).contiguous()
+            # In place: four stems of a long song take gigabytes, and a second copy can use up the
+            # memory that is left. PyTorch then ends the process without raising an error.
+            stems = estimate.cpu().mul_(std).add_(mean).contiguous()
 
         if self._device.type == "cuda":
             torch.cuda.empty_cache()
