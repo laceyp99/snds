@@ -76,13 +76,13 @@ importSong -> validate + read embedded art (AsyncTask) -> fingerprint (Fingerpri
   -> cache lookup
        playable        -> open it (no artwork question, no worker)
        incompatible /
-       corrupt         -> removeNonPlayableEntry, then continue
+       corrupt         -> keep the old package while preparing its replacement
   -> awaitingArtwork   (UI: Use this / Choose image... / Use default artwork)
   -> provideArtwork    -> mark job active, create jobs\<id>, write artwork, WorkerProcess prepare
        stage/progress events -> overall progress (separation is 80% of the weight)
-       result          -> verify the entry is playable, delete jobs\<id>, open
+       result          -> verify and publish any replacement, delete jobs\<id>, open
        cancelled/kill  -> delete jobs\<id>; a package published just before the cancel is opened
-       failure         -> message + guidance by code; cache_conflict removes the entry and offers
+       failure         -> message + guidance by code; cache_conflict preserves the entry and offers
                           "Try again"; retry_cpu offers "Retry on CPU"; jobs\<id> stays on
                           failures for diagnosis (worker-stderr.log), quarantine cleans audio
        crash/protocol  -> failure with stderr tail; jobs\<id> kept
@@ -95,7 +95,24 @@ Opening a package never needs the original. `OpenSong::originalAvailable` is tru
 is found (the file just imported, a remembered location, or `source.path`) and still has the
 recorded size; otherwise the song opens with the stems usable, Original A/B marked unavailable,
 and `Locate Original...`. `locateOriginal` accepts a file only when its size and SHA-256 match the
-cache key. `Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
+cache key.
+
+The original can be on a network share that no longer answers (Windows takes about 21 seconds to give
+up), so it is looked for on a background thread, never on the message thread:
+
+```text
+openEntry -> start the lookup -> wait at most 20 ms for it
+   answered in time -> onSongOpened with the original available or missing (a normal disk)
+   not yet          -> onSongOpened with originalPending: the stems load, the original is "checking"
+                       -> later: onOriginalResolved, available or missing
+```
+
+The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the thread, and
+its answer is dropped. Opening another song, closing the song, locating the original by hand and
+quitting all abandon it. `PlaybackController::originalResolved` takes a late answer: a found original goes
+through the same check as one found at once (see [Playback in the app](#playback-in-the-app)).
+
+`Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
 
 The UI (`ui/ImportPanel`, `ui/SongPanel`, `ui/ArtworkConfirmationPanel`) displays
 `SessionStatus` / `OpenSong` and forwards user actions; it holds no flow logic.
@@ -113,11 +130,17 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 
 - **Opening a song** (`SongSession::onSongOpened` -> `PlaybackController::setSong`): on a
   background task the four stems are opened and checked against `song.json` (rate, stereo, frame
-  count); if the original is available its content hash and size must match the cached source
-  before `planOriginal` verifies its alignment (MP3 gapless
-  offset + cross-correlation, summary logged). The prepared song is handed to the engine, paused
-  at the start. A song prepared before the device is up waits for it. Opening the same song again
-  (the original was located) keeps the playhead.
+  count) and handed to the engine, paused at the start: Play works from here. A song prepared before
+  the device is up waits for it. Opening the same song again (the original was located) keeps the
+  playhead.
+- **Checking the original** never holds up Play. Once the stems are open and the original is found, a
+  second task (`PlaybackController::OriginalCheck`, an `AbandonableTask`) requires its content hash and
+  size to match the cached source, then `planOriginal` verifies its alignment (MP3 gapless offset +
+  cross-correlation, summary logged). The verified original is added to the loaded song with
+  `PlaybackEngine::attachOriginal`, playing or paused, with no effect on the sound, position or loop.
+  The original may be on slow or disconnected storage, so nothing waits for this task: leaving the song
+  or closing the app cancels it, which closes its own copies of the stem files at once, and its thread
+  ends by itself when the pending read returns.
 - **Seeking in an MP3 original**: `IndexedMp3Reader` wraps JUCE's MP3 reader, which can only find a
   position by parsing every frame before it. It lists where each frame starts (in 256 KB reads, as far as
   seeks need) and starts a decoder a few frames before the target, with the earlier bytes that frame
@@ -139,6 +162,25 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 - **Audio settings**: the header button opens `AudioSettingsComponent` (JUCE's selector, output
   only). It is closed, and the engine unloaded, before `AudioService` is destroyed.
 
+## Listening while a song is prepared (`app/SongPreview`)
+
+The import area's **Listen** button plays the song's own file during `SessionState::preparing`. Separation is
+not touched and takes as long as before.
+
+- `SongPreview` has its own `PlaybackEngine`, added to the `AudioDeviceManager` as a second callback only
+  while it plays. The song is that engine's Original, chosen from the start over silent stems, so it sounds
+  as the Original does in the player. The open song's engine, mix and playhead are not used.
+- **One song at a time.** Starting pauses the open song and waits until it is silent. The preview's callback
+  reads the open song's `playing` flag and fades out in the block where that song starts.
+- **The file may be on storage that stalls.** An `AbandonableTask` opens it. After that the engine's rules for
+  an Original that is heard apply: it is waited for in silence and plays on from the same frame, and
+  unloading waits at most 50 ms for a read that hangs. A wait of over a second shows a note. The file is read
+  128 KB at a time, because JUCE's 5.6 KB per WAV read cannot keep up at 50 ms per read. A failed read ends
+  listening with a message.
+- **Hand-over.** When the prepared song opens, `MainComponent` notes the position, stops the preview, and
+  seeks and plays the new song once its stems are loaded. If they fail to load or the device is gone, it
+  stays paused.
+
 ## Audio threading contract
 
 **Who runs what**
@@ -146,9 +188,9 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 | Thread | Runs | Never does |
 |---|---|---|
 | Audio callback (the device's thread) | `PlaybackEngine::process` and, inside it, the stem mix stage, the A/B crossfade and the resampler | see "The callback never" below |
-| Prefetch thread (one per loaded song) | `PrefetchThread`: the only caller of `FrameSource::read` (WAV/MP3 decoding, disk) | touch the transport or the mix |
-| Message thread | UI, `PlaybackController`, `AudioDeviceController`, `load`/`unload`/`prepare`/`seek`/`play`/`pause`/`setLooping`/`setOriginalSelected`/`deviceStopped`, parameter writes, logging | run `process` |
-| Background tasks (`AsyncTask`) | opening stems, `planOriginal` (decode + FFT correlation) | touch the engine; results return through the dispatcher |
+| Prefetch threads (per loaded song: one for the stems, one for the original) | `PrefetchThread`: the only caller of `FrameSource::read` on the streams that play (WAV/MP3 decoding, disk) | touch the transport or the mix |
+| Message thread | UI, `PlaybackController`, `AudioDeviceController`, `load`/`attachOriginal`/`unload`/`prepare`/`seek`/`play`/`pause`/`setLooping`/`setOriginalSelected`/`deviceStopped`, parameter writes, logging | run `process` |
+| Background tasks (`AsyncTask`, `AbandonableTask`) | opening stems; looking for the original, hashing it and `planOriginal` (decode + FFT correlation) | touch the engine; results return through the dispatcher |
 
 **The callback never** allocates or frees heap memory, reads or writes files, talks to the worker,
 logs, calls the renderer or any UI/JUCE message-manager code, waits (event, sleep, join) or takes
@@ -160,17 +202,51 @@ block is silence and the callback moves on.
 
 | From -> to | Mechanism |
 |---|---|
-| message -> audio | atomics: `playing`, `looping`, `originalWanted`, `pendingSeek`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame, CAS-published); the mix `ParameterStore` snapshot (seqlock read) |
+| message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread (and by the audio thread, to start over after a Play that came just as the song ended) and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
-| audio -> message/UI/visuals | atomics only: position, `buffering`, `audible`, `reachedEnd`, underrun count, `MeterStore` |
+| audio -> message/UI/visuals | atomics only: `audible`, underrun count, `MeterStore` |
+| message <-> audio (transport state) | one atomic word: playing, position, buffering, at the end, stems standing in for the original. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
+| message -> audio (original attached) | one atomic pointer, set at most once per loaded song and valid until the song is unloaded |
 | message <-> audio (song swap) | `sessionLock`: the control side holds it for a pointer swap, `prepare` and `deviceStopped`; the audio side only try-locks |
 
 **Transport rules.** One clock, in source-rate frames, is the position authority for all streams
 (the source frame time of the next device frame, read from the resampler). A seek is one new
 generation in the shared `SeekTarget`: it reaches every stream or none. While playing, the audio
 thread fades out (10 ms), publishes the seek itself, and every stream refills; playback resumes
-only when all streams hold safe read-ahead (250 ms). Each chunk is read from all streams or from
+only when all streams hold safe read-ahead (250 ms). While nothing sounds, the message thread publishes it;
+a callback says that it may sound before it looks for a seek, so the two never both leave it to the other and
+the streams never jump under a callback that is already playing. Each chunk is read from all streams or from
 none, so an underrun is silence plus a re-buffer, never skew.
+
+**The original never holds up the stem mix.** It is in the lockstep above only while it keeps up. When
+it cannot supply a chunk, or safe read-ahead at a start or seek, and it is not heard (Stem Mix is chosen
+and any crossfade is over), it leaves the lockstep and the stems play on. It rejoins, sample-aligned, once
+it holds safe read-ahead from the stems' frame on (into the next lap, if the song loops). An original attached
+mid-song joins the same way.
+Meanwhile the audio thread keeps moving the stream's consumed counter with the stems, and the prefetch
+thread carries on from there, so the frames missed during a long stall are never read. Choosing Original
+while it is behind keeps the stem mix playing and crossfades when it rejoins. Until then the engine reports
+`isStemMixStandingIn()` and the player says "Original still loading. Playing the stems."; from storage slower
+than playback that can last. Stems that stand in go on doing so through a seek, pause and play, or a change of
+device, unless the original is back when the sound starts again: then the start is on it, and what the converter
+still holds of the stems (a few milliseconds) passes in silence. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
+flash of the stems, and an original that stalls while it is heard is an underrun like any other.
+
+Failed reads are kept apart from silence. The stream marks where the last read that failed ends, and an
+original that is not heard stays out until the stems are past that point. So stems that stand in play on while
+storage gives errors, and one unreadable spot keeps the original out only until it is past. An original that is
+heard is silent where it could not be read and goes on, so a bad spot cannot stop the song. JUCE's readers
+report success for missing data, so the original is opened through a `CheckedInputStream` that notices short
+reads. After a failed read the file is opened again. Retries are paced by playback: one per chunk that was
+played (about ten a second), and none while paused once the ring is full. JUCE's MP3 decoder does not find a
+frame after a gap: if a spot in an MP3 stays unreadable, what follows counts as failed too. Before the spot
+it plays as ever. A new MP3 reader also has to walk to the playhead, about a second per ten minutes of song.
+
+The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
+step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
+
+Unloading a song closes the stem files at once. If a read of the original hangs, its stream and thread are left
+to end by themselves instead of blocking the message thread.
 
 **Obligations for what plugs in.**
 - The stem mix stage (`StemMixStage`, `dsp::MixProcessor`) obeys the callback rules: allocate in
@@ -531,6 +607,7 @@ tier names and `rendering::causeName` text, which shows a dismissable notice and
 - `settings.json` holds up to 20 references under `recentSongs`: cache key, title, and the last place the original was seen. No mix, playhead or playback state is stored. Entries whose key is not a plain folder name are dropped on load.
 - `MainComponent` records a song every time one opens (library, import, or locate), newest first. When an open cannot find the original, the earlier path is kept.
 - Each row's state comes from two facts: a playable cache entry for its key, and an original file that exists. A playable entry always wins, so a prepared song opens from the cache whether or not its original moved (`ready`, `originalMoved`). Only a song with no usable entry is prepared again (`needsPreparing`), and only if its original exists; otherwise the row is `missing` and offers Locate or Remove.
+- The rows are built on an `AbandonableTask`, because looking for the originals can hang on a network share. Closing the window does not wait for it, but the list appears only when every original has answered.
 - Locate on a prepared song opens it and lets `SongSession::locateOriginal` check the file's size and SHA-256; on an unprepared song it imports the chosen file. Remove only forgets the reference; it never touches the cache (cache management is a separate screen).
 - The list shows recents only. Songs prepared before this feature appear again once they are opened or imported (an import of a prepared file is a cache hit, not a new preparation).
 
@@ -544,9 +621,9 @@ tier names and `rendering::causeName` text, which shows a dismissable notice and
 ## Diagnostics export (`app/DiagnosticsExport`, `scripts/diagnostics.ps1`)
 
 - **Export diagnostics...** in the header (enabled while a song is open or something has failed: the worker check, an import, or the audio device; and as an action on failures that already offer Open logs: worker crash, separation, validation, internal, published-invalid, and a song that cannot be loaded) asks where to save, then writes `snds-diagnostics-<time>.zip` on a background thread (temporary file, then rename) and reveals it. The app never uploads anything.
-- The zip holds `diagnostics.txt` and `logs\<name>` (the last 256 KB of each log file, from a line start). `diagnostics.txt` uses the same `## Section` layout as the script. Shared sections: System, Data directories, Model, Worker environment (the readiness output with the worker, protocol and torch versions), Settings, Cache, Logs. App only: Application (SNDS and JUCE versions, build, worker root), Renderer (the visuals status line), Audio device (state, device names, rate, buffer). Script only: Source, Toolchain, App build.
-- **Redaction.** Every line, and every log, goes through `PathRedactor`, the same rule as the logs and `Protect-Path`: the user profile and local app data paths read `%USERPROFILE%` and `%LOCALAPPDATA%`. The computer name and user name are never collected.
-- **Settings are written from known fields only** (CPU only, whether an output device was chosen, recent songs), so a field this version does not know about is never copied. The script prints other keys by name only. No song audio, artwork or cache files are included, only the cache's keys (first 12 characters), sizes, status and file names.
+- The zip holds only `diagnostics.txt`. Logs are summarized by count and total size. `diagnostics.txt` uses the same `## Section` layout as the script. Shared sections: System, Data directories, Model, Worker environment (the readiness output with the worker, protocol and torch versions), Settings, Cache, Logs. App only: Application (SNDS and JUCE versions, build, worker root), Renderer (the visuals status line), Audio device (state, device names, rate, buffer). Script only: Source, Toolchain, App build.
+- **Redaction.** Every report line goes through `PathRedactor`, the same rule as the logs and `Protect-Path`: the user profile and local app data paths read `%USERPROFILE%` and `%LOCALAPPDATA%`. The computer name and user name are never collected.
+- **Settings** include only CPU mode, whether an output device was chosen and the recent song count. Cache entries show size and status. Song identifiers, detailed cache errors, audio, artwork, raw logs and log filenames stay local. Both reports remind users to check custom paths and device names before sharing.
 
 `--export-diagnostics <zip>` is an automation flag like `--open-song`: after the first readiness check and 3 seconds it writes the same zip as the header button, without a dialog, and quits. The end-to-end validation results are in [Testing](testing.md#the-whole-journey-2026-10-06).
 

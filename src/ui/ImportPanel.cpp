@@ -103,6 +103,13 @@ ImportPanel::ImportPanel()
         if (onPlay)
             onPlay();
     };
+    listenButton.setTooltip ("Play the song file while its stems are being prepared");
+    listenButton.setEnabled (false);
+    listenButton.onClick = [this]
+    {
+        if (onListen)
+            onListen();
+    };
     openButton.onClick = [this] { libraryModel->open (library.getSelectedRow()); };
     locateButton.onClick = [this]
     {
@@ -145,6 +152,7 @@ ImportPanel::ImportPanel()
         addAndMakeVisible (child);
 
     addChildComponent (playButton);
+    addChildComponent (listenButton);
     addChildComponent (errorBanner);
     addChildComponent (artworkPanel);
     refreshControls();
@@ -164,6 +172,18 @@ void ImportPanel::setImportAllowed (bool allowed)
 void ImportPanel::setOpenAllowed (bool allowed)
 {
     openAllowed = allowed;
+    refreshControls();
+}
+
+void ImportPanel::setListenAllowed (bool allowed)
+{
+    listenButton.setEnabled (allowed);
+}
+
+void ImportPanel::setListening (bool isListening, const juce::String& note)
+{
+    listenButton.setButtonText (isListening ? "Stop listening" : "Listen");
+    listenNote = note;
     refreshControls();
 }
 
@@ -199,13 +219,15 @@ void ImportPanel::setStatus (const SessionStatus& newStatus)
     if (! wasBusy && status.isBusy())
         busySinceMs = juce::Time::getMillisecondCounterHiRes();
 
+    if (previous != SessionState::preparing)
+        listenNote = {}; // it was about an earlier attempt
+
     if (previous != SessionState::awaitingArtwork && status.state == SessionState::awaitingArtwork)
         artworkPanel.show (status.songName, status.songName, status.detectedArtwork);
 
     progressValue = status.progress;
     headline.setText (status.headline, juce::dontSendNotification);
     detail.setText (status.detail, juce::dontSendNotification);
-    guidance.setText (status.guidance, juce::dontSendNotification);
     errorBanner.setReport (reportFromSession (status));
 
     updateStageText();
@@ -265,6 +287,9 @@ void ImportPanel::refreshControls()
 
     const bool ready = status.justPrepared && status.state == SessionState::idle;
     playButton.setVisible (ready);
+    const bool preparing = status.state == SessionState::preparing;
+    listenButton.setVisible (preparing);
+    guidance.setText (preparing ? listenNote : status.guidance, juce::dontSendNotification);
 
     if (busy && ! awaiting)
         startTimer (1000);
@@ -296,6 +321,8 @@ void ImportPanel::resized()
     top.removeFromLeft (8);
     cancelButton.setBounds (top.removeFromLeft (100).withHeight (rowHeight));
     playButton.setBounds (cancelButton.getBounds());
+    top.removeFromLeft (8);
+    listenButton.setBounds (top.removeFromLeft (130).withHeight (rowHeight));
     forceCpuToggle.setBounds (top.removeFromRight (180).withHeight (rowHeight));
     bounds.removeFromTop (6);
 

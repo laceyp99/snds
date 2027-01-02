@@ -124,13 +124,14 @@ void TransportBar::timerCallback()
     refresh();
 }
 
-juce::String TransportBar::describeOriginal (const OriginalAvailability& availability)
+juce::String TransportBar::describeOriginal (const OriginalAvailability& availability, bool stemsStandIn)
 {
     switch (availability.kind)
     {
         case OriginalAvailability::Kind::none:
-        case OriginalAvailability::Kind::available:
             return {};
+        case OriginalAvailability::Kind::available:
+            return stemsStandIn ? "Original still loading. Playing the stems." : "";
         case OriginalAvailability::Kind::checking:
             return "Checking the original...";
         case OriginalAvailability::Kind::missing:
@@ -211,7 +212,7 @@ void TransportBar::refresh()
     abSwitch.setEnabled (abEnabled);
     abSwitch.setOriginal (view.originalSelected);
 
-    const auto note = describeOriginal (view.original);
+    const auto note = describeOriginal (view.original, view.stemsStandIn);
 
     if (originalNote.getText() != note)
         originalNote.setText (note, juce::dontSendNotification);

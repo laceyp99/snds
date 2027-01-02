@@ -193,6 +193,7 @@ public:
     {
         const Pump pump;
         testStatusText();
+        testRejectedOriginal();
         testStartOnce();
         testDrivenByTheMix();
         testOriginalAndControls();
@@ -299,6 +300,40 @@ private:
                                   FallbackCause::watchdogTimeout,
                                   FallbackCause::cpuOverBudget })
             expect (causeSummary (cause).isNotEmpty() && ! causeSummary (cause).contains ("-"), causeName (cause));
+    }
+
+    void testRejectedOriginal()
+    {
+        beginTest ("A rejected original reveals Locate Original without reopening the song");
+        SongPanel panel;
+        panel.setSize (700, 360);
+        auto song = makeSong();
+        song.originalAvailable = true;
+        panel.setSong (song);
+        const auto locateVisible = [&]
+        {
+            for (auto* child : panel.getChildren())
+                if (auto* button = dynamic_cast<juce::Button*> (child);
+                    button != nullptr && button->getButtonText() == "Locate Original...")
+                    return button->isVisible() && button->isEnabled();
+
+            return false;
+        };
+        expect (! locateVisible());
+        panel.setOriginalUnavailable ("The original does not match the cached source content.");
+        expect (locateVisible());
+
+        const auto dir = juce::SystemStats::getEnvironmentVariable ("SNDS_SNAPSHOT_DIR", {});
+        if (dir.isNotEmpty())
+        {
+            const auto file = juce::File (dir).getChildFile ("locate-original.png");
+            file.getParentDirectory().createDirectory();
+            juce::FileOutputStream output (file);
+            output.setPosition (0);
+            output.truncate();
+            expect (juce::PNGImageFormat().writeImageToStream (panel.createComponentSnapshot (panel.getLocalBounds()),
+                                                               output));
+        }
     }
 
     void testStartOnce()

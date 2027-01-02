@@ -29,6 +29,14 @@ juce::String titleOf (const SongMetadata& song)
     return song.source.fileName;
 }
 
+juce::String readyHeadline (const SongMetadata& song)
+{
+    return "Ready: " + titleOf (song);
+}
+
+/** How long opening a song waits for the original to be found: about a frame. */
+constexpr int lookupGraceMs = 20;
+
 struct FailureText
 {
     juce::String headline;
@@ -44,14 +52,6 @@ FailureText describeFailureCode (const FailureEvent& failure)
 } // namespace
 
 //==============================================================================
-juce::Result SongSession::removeNonPlayableEntry (const juce::String& key)
-{
-    if (env.beforeCacheRemoval != nullptr)
-        env.beforeCacheRemoval (key);
-
-    return env.cache->removeNonPlayableEntry (key);
-}
-
 juce::String stageDisplayName (Stage stage)
 {
     switch (stage)
@@ -111,6 +111,43 @@ struct SongSession::Validated
     std::optional<ImageData> artwork;
 };
 
+/** Where the original of a song was found, or why not. */
+struct SongSession::OriginalLookup
+{
+    std::optional<juce::File> found;
+    juce::String note;           // when not found
+    bool isImportedFile = false; // found is the file the user just imported
+
+    /** Takes the first candidate that exists with the recorded size. Runs on a background thread. */
+    static OriginalLookup run (const juce::Array<juce::File>& candidates,
+                               const SongMetadata::Source& source,
+                               const std::function<std::optional<juce::int64> (const juce::File&)>& sizeOf)
+    {
+        OriginalLookup result;
+        result.note =
+            "The original (" + source.fileName + ") was not found. Stems still work; Original A/B is unavailable.";
+
+        for (const auto& file : candidates)
+        {
+            const auto size = sizeOf              ? sizeOf (file)
+                            : file.existsAsFile() ? std::optional<juce::int64> (file.getSize())
+                                                  : std::nullopt;
+
+            if (size == source.sizeBytes)
+            {
+                result.found = file;
+                result.note = {};
+                break;
+            }
+
+            if (size)
+                result.note = file.getFullPathName() + " has a different size than the original; it has changed.";
+        }
+
+        return result;
+    }
+};
+
 struct SongSession::Context
 {
     juce::File source;
@@ -123,11 +160,11 @@ struct SongSession::Context
 
     juce::String jobId;
     juce::File jobDir;
+    bool replacing = false;
     bool cancelRequested = false;
     Stage stage = Stage::decoding;
     int stageIndex = 1;
     juce::String device;
-    bool retryable = false; // a failed attempt can be repeated with the same inputs
     double startedMs = 0.0; // when the worker was started
 };
 
@@ -144,6 +181,7 @@ SongSession::SongSession (SessionEnvironment environment)
 SongSession::~SongSession()
 {
     // Stop everything that could call back before the members go away.
+    originalLookup.reset();
     process.reset();
     fingerprint.reset();
     locating.reset();
@@ -207,6 +245,7 @@ void SongSession::closeSong()
     if (currentStatus.isBusy() || ! opened.has_value())
         return;
 
+    originalLookup.reset();
     opened.reset();
     context.reset();
     backToIdle ({});
@@ -306,14 +345,7 @@ void SongSession::fingerprintFinished (const FingerprintResult& result)
             return;
         }
 
-        logInfo ("Replacing the " + SongLoadResult::statusName (existing->status) + " cache entry " + context->key
-                 + ": " + existing->reason);
-
-        if (const auto removed = removeNonPlayableEntry (context->key); removed.failed())
-            return fail ("An unusable earlier copy of this song is in the way.",
-                         removed.getErrorMessage(),
-                         "Close any program using SNDS files, then try again.",
-                         "cache_remove_failed");
+        logInfo ("Keeping the previous package until its replacement verifies: " + context->key);
     }
 
     SessionStatus status;
@@ -339,7 +371,6 @@ void SongSession::startPrepare (bool forceCpuOnce)
 {
     auto& ctx = *context;
     ctx.cancelRequested = false;
-    ctx.retryable = true;
     ctx.device = {};
 
     // The mark comes before the folder exists, so a cleanup pass can never see it unmarked.
@@ -371,8 +402,12 @@ void SongSession::startPrepare (bool forceCpuOnce)
     request.sourceSizeBytes = ctx.fingerprint.sizeBytes;
     request.sourceSha256 = ctx.fingerprint.sha256;
     request.jobDir = ctx.jobDir;
-    request.cacheDir = env.paths.cacheDirectory().getChildFile (ctx.key);
+    const auto cached = env.paths.cacheDirectory().getChildFile (ctx.key);
+    ctx.replacing = cached.isDirectory();
+    request.cacheDir = ctx.replacing ? ctx.jobDir.getChildFile (ctx.key) : cached;
     request.forceCpu = forceCpuOnce || (env.forceCpu != nullptr && env.forceCpu());
+    if (request.forceCpu)
+        ctx.device = "cpu"; // the timeout can expire before the worker announces its device
     request.artwork = PrepareRequest::Artwork { artworkFile, ctx.artwork->originId() };
 
     auto options = WorkerProcess::makePrepareOptions (env.worker, request);
@@ -389,6 +424,7 @@ void SongSession::startPrepare (bool forceCpuOnce)
     SessionStatus status;
     status.state = SessionState::preparing;
     status.songName = ctx.songName;
+    status.sourceFile = ctx.source;
     status.headline = "Preparing " + ctx.songName;
     status.stage = "Starting the worker";
     status.progress = 0.0;
@@ -534,6 +570,21 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
     {
         case JobOutcome::succeeded:
         {
+            if (ctx.replacing)
+            {
+                if (env.beforeCacheRemoval != nullptr)
+                    env.beforeCacheRemoval (key);
+
+                if (const auto swap = env.cache->publishReplacement (ctx.jobId, key); swap.failed())
+                {
+                    releaseJob (true);
+                    return fail ("The replacement song could not be saved.",
+                                 swap.getErrorMessage(),
+                                 "Close programs using the cache and import the song again.",
+                                 "cache_remove_failed");
+                }
+            }
+
             const auto entry = env.cache->findEntry (key);
 
             if (! entry || ! entry->isPlayable())
@@ -558,27 +609,28 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
         case JobOutcome::killed:
         {
             // A cancel that arrived after the package was published still leaves a valid song.
-            if (const auto entry = env.cache->findEntry (key))
+            if (const auto entry = env.cache->findEntry (key); entry && entry->isPlayable())
             {
-                if (entry->isPlayable())
-                {
-                    releaseJob (true);
-                    openEntry (*entry, ctx.source);
-                    return;
-                }
-
-                removeNonPlayableEntry (key);
+                releaseJob (true);
+                openEntry (*entry, ctx.source);
+                return;
             }
 
             releaseJob (true);
-            ctx.retryable = false;
 
             if (result.timedOut)
-                return fail ("Preparing " + ctx.songName + " took too long and was stopped.",
-                             "Nothing was saved.",
-                             "Try again, or retry on the CPU if the GPU may be stalling.",
-                             "timeout",
-                             result.stderrTail);
+            {
+                const bool canRetryOnCpu = ctx.device != "cpu";
+                fail ("Preparing " + ctx.songName + " took too long and was stopped.",
+                      "Nothing was saved.",
+                      canRetryOnCpu ? guidanceForCode ("timeout") : juce::String ("Try again."),
+                      "timeout",
+                      result.stderrTail);
+                auto status = currentStatus;
+                status.canRetry = true;
+                status.canRetryOnCpu = canRetryOnCpu;
+                return publish (std::move (status));
+            }
 
             return backToIdle ("Cancelled. Nothing was saved.", ctx.songName);
         }
@@ -604,8 +656,6 @@ void SongSession::prepareFinished (const WorkerJobResult& result)
 
     if (const auto entry = env.cache->findEntry (key); entry && entry->isPlayable())
         return openEntry (*entry, ctx.source);
-
-    removeNonPlayableEntry (key);
 
     const auto what = result.protocolError.isNotEmpty()
                         ? result.protocolError
@@ -639,15 +689,8 @@ void SongSession::handleFailureEvent (const FailureEvent& failure)
         if (entry && entry->isPlayable())
             return openEntry (*entry, ctx.source); // another copy became valid in the meantime
 
-        if (const auto removed = removeNonPlayableEntry (key); removed.failed())
-        {
-            text.guidance = removed.getErrorMessage();
-        }
-        else
-        {
-            text.headline = "An earlier, unusable copy of " + ctx.songName + " was in the way and has been removed.";
-            text.guidance = "Press Try again to prepare the song.";
-        }
+        text.headline = "An earlier copy of " + ctx.songName + " is in the cache.";
+        text.guidance = "Press Try again to prepare a replacement.";
     }
 
     fail (text.headline, failure.message, text.guidance, failure.code, failure.details);
@@ -667,57 +710,38 @@ void SongSession::openEntry (CacheEntry entry,
     OpenSong song;
     song.entry = std::move (entry);
     const auto& metadata = song.song();
-    const auto key = song.entry.key;
 
-    juce::StringArray candidates;
+    // Where the original may be. Any of these can be on a network share that no longer answers.
+    juce::Array<juce::File> candidates;
 
     if (known)
-        candidates.add (known->getFullPathName());
+        candidates.add (*known);
 
-    if (const auto remembered = env.originals->find (key))
-        candidates.add (remembered->getFullPathName());
+    if (const auto remembered = env.originals->find (song.entry.key))
+        candidates.addIfNotAlreadyThere (*remembered);
 
-    candidates.add (metadata.source.path);
-    candidates.removeDuplicates (false);
-
-    juce::String note;
-
-    for (const auto& path : candidates)
-    {
-        const juce::File file (path);
-
-        if (! file.existsAsFile())
-            continue;
-
-        if (file.getSize() != metadata.source.sizeBytes)
+    song.originalFile = juce::File (metadata.source.path);
+    candidates.addIfNotAlreadyThere (song.originalFile);
+    song.originalPending = true;
+    originalLookup = std::make_unique<AbandonableTask<OriginalLookup>> (
+        env.dispatcher,
+        [candidates = std::move (candidates), source = metadata.source, sizeOf = env.originalSize, known]
         {
-            note = file.getFullPathName() + " has a different size than the original; it has changed.";
-            continue;
-        }
-
-        song.originalFile = file;
-        song.originalAvailable = true;
-        note = {};
-        break;
-    }
-
-    if (! song.originalAvailable)
-    {
-        song.originalNote = note.isNotEmpty() ? note
-                                              : "The original (" + metadata.source.fileName
-                                                    + ") was not found. Stems still work; Original A/B is unavailable.";
-        song.originalFile = juce::File (metadata.source.path);
-    }
-    else if (known && song.originalFile == *known)
-    {
-        env.originals->remember (key, song.originalFile);
-    }
+            auto lookup = OriginalLookup::run (candidates, source, sizeOf);
+            lookup.isImportedFile = known && lookup.found == known;
+            return lookup;
+        },
+        [this] (OriginalLookup lookup) { originalResolved (lookup); });
 
     opened = std::move (song);
     releaseJob (false);
 
+    // A disk that answers settles it here, so the song opens once, complete.
+    if (const auto lookup = originalLookup->waitBriefly (lookupGraceMs))
+        applyLookup (*lookup);
+
     SessionStatus status;
-    status.headline = "Ready: " + titleOf (opened->song());
+    status.headline = readyHeadline (opened->song());
 
     if (preparedNow)
     {
@@ -730,12 +754,39 @@ void SongSession::openEntry (CacheEntry entry,
         status.detail = "Opened from your library; it was already prepared, so nothing was separated.";
     }
 
-    if (! opened->originalAvailable)
+    if (opened->originalMissing())
         status.detail += " " + opened->originalNote;
+
     publish (std::move (status));
 
     if (onSongOpened != nullptr)
         onSongOpened (*opened);
+}
+
+void SongSession::applyLookup (const OriginalLookup& lookup)
+{
+    opened->originalPending = false;
+    opened->originalAvailable = lookup.found.has_value();
+    opened->originalNote = lookup.note;
+
+    if (lookup.found)
+        opened->originalFile = *lookup.found;
+
+    if (lookup.isImportedFile)
+        env.originals->remember (opened->entry.key, opened->originalFile);
+}
+
+void SongSession::originalResolved (const OriginalLookup& lookup)
+{
+    applyLookup (lookup);
+
+    // Add the note to the message from opening the song, if that is still what is shown.
+    if (opened->originalMissing() && currentStatus.state == SessionState::idle && ! currentStatus.justPrepared
+        && currentStatus.headline == readyHeadline (opened->song()))
+        backToIdle (currentStatus.headline, currentStatus.detail + " " + opened->originalNote);
+
+    if (onOriginalResolved != nullptr)
+        onOriginalResolved (*opened);
 }
 
 void SongSession::openCached (const juce::String& key)
@@ -759,6 +810,16 @@ void SongSession::openCached (const juce::String& key)
 }
 
 //==============================================================================
+bool SongSession::rejectOriginal (const juce::String& key, const juce::String& reason)
+{
+    if (! opened || opened->entry.key != key || ! opened->originalAvailable)
+        return false;
+
+    opened->originalAvailable = false;
+    opened->originalNote = reason;
+    return true;
+}
+
 void SongSession::locateOriginal (const juce::File& candidate)
 {
     if (currentStatus.isBusy() || ! opened.has_value() || opened->originalAvailable)
@@ -815,6 +876,8 @@ void SongSession::locateFinished (const FingerprintResult& result, const juce::F
                      "Choose the exact file this song was made from.",
                      "locate_mismatch");
 
+    originalLookup.reset(); // the user's choice wins over a search still going on
+    opened->originalPending = false;
     opened->originalFile = candidate;
     opened->originalAvailable = true;
     opened->originalNote = {};

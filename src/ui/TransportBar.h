@@ -41,8 +41,9 @@ public:
     /** The one-line state text for a view, also used by tests. */
     static juce::String describeState (const PlaybackView& view);
 
-    /** Why Original/Stem Mix is unavailable, or empty when it is available or there is no song. */
-    static juce::String describeOriginal (const OriginalAvailability& availability);
+    /** Why Original/Stem Mix is unavailable, or that the stems sound in place of a chosen original that is
+        still loading. Otherwise empty. */
+    static juce::String describeOriginal (const OriginalAvailability& availability, bool stemsStandIn = false);
 
 private:
     void timerCallback() override;

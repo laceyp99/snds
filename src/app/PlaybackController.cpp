@@ -6,6 +6,9 @@
 
 #include <juce_audio_formats/juce_audio_formats.h>
 
+#include <atomic>
+#include <mutex>
+
 namespace snds
 {
 struct PlaybackController::Prepared
@@ -15,9 +18,8 @@ struct PlaybackController::Prepared
     int sampleRate = 0;
     std::int64_t keepFrame = 0;
     std::array<std::unique_ptr<audio::FrameSource>, 4> stems;
-    std::unique_ptr<audio::FrameSource> original;
-    OriginalAvailability availability;
-    juce::String error; // set when the stems cannot be played
+    std::unique_ptr<audio::FrameSource> original; // set if its check passed before there was a device
+    juce::String error;                           // set when the stems cannot be played
 };
 
 namespace
@@ -68,9 +70,7 @@ std::unique_ptr<audio::FrameSource> openStem (const OpenSong& song,
     return std::make_unique<audio::ReaderFrameSource> (std::move (reader));
 }
 
-std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song,
-                                                       std::int64_t keepFrame,
-                                                       const std::shared_ptr<std::atomic<bool>>& cancelled)
+std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song, std::int64_t keepFrame)
 {
     auto prepared = std::make_shared<PlaybackController::Prepared>();
     const auto& metadata = song.song();
@@ -82,8 +82,6 @@ std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song,
     juce::AudioFormatManager formats;
     formats.registerBasicFormats();
 
-    std::array<std::unique_ptr<audio::FrameSource>, 4> planning;
-
     for (int i = 0; i < 4; ++i)
     {
         prepared->stems[static_cast<size_t> (i)] = openStem (song, i, formats, prepared->error);
@@ -92,67 +90,169 @@ std::shared_ptr<PlaybackController::Prepared> prepare (const OpenSong& song,
             return prepared;
     }
 
-    if (! song.originalAvailable)
-    {
-        prepared->availability = { OriginalAvailability::Kind::missing, song.originalNote };
-        return prepared;
-    }
-
-    const auto identity = computeFingerprint (song.originalFile, {}, [cancelled] { return cancelled->load(); });
-    if (identity.status == FingerprintResult::Status::cancelled || cancelled->load())
-        return prepared; // AsyncTask suppresses delivery when preparation is cancelled.
-
-    const SourceFingerprint expected { metadata.source.sha256, metadata.source.sizeBytes };
-    if (! identity.ok() || ! (identity.fingerprint == expected))
-    {
-        const auto reason =
-            identity.ok() ? juce::String ("The original does not match the cached source content.") : identity.error;
-        prepared->availability = { OriginalAvailability::Kind::unusable, reason };
-        logWarning ("Original A/B disabled for " + metadata.source.fileName + ": " + reason);
-        return prepared;
-    }
-
-    // The alignment check reads its own copies of the stems, off the streams the engine will use.
-    for (int i = 0; i < 4; ++i)
-    {
-        juce::String ignored;
-        planning[static_cast<size_t> (i)] = openStem (song, i, formats, ignored);
-
-        if (planning[static_cast<size_t> (i)] == nullptr)
-        {
-            prepared->error = ignored;
-            return prepared;
-        }
-    }
-
-    auto plan = audio::planOriginal (song.originalFile,
-                                     metadata.source.container,
-                                     formats,
-                                     metadata.source.frames,
-                                     metadata.source.sampleRate,
-                                     { planning[0].get(), planning[1].get(), planning[2].get(), planning[3].get() },
-                                     [cancelled] { return cancelled->load(); });
-
-    // Logged here, on the background thread: logging is thread-safe and the message is complete.
-    logInfo ("Original A/B for " + metadata.source.fileName + ": " + plan.summary);
-
-    if (plan.usable)
-    {
-        prepared->original = std::move (plan.source);
-        prepared->availability = { OriginalAvailability::Kind::available, {} };
-    }
-    else
-    {
-        logWarning ("Original A/B disabled for " + metadata.source.fileName + ": " + plan.reason);
-        // The original matched the cached source byte for byte above, so a measured mismatch points at the stems.
-        const auto kind =
-            plan.measured.measurable ? OriginalAvailability::Kind::misaligned : OriginalAvailability::Kind::unusable;
-        prepared->availability = { kind, plan.reason };
-    }
-
     return prepared;
 }
 } // namespace
+
+//==============================================================================
+/** Checks one song's original, content and alignment, on a background thread.
+
+    The original may be on slow or stalled storage, where a read cannot be interrupted, so nothing waits
+    for the thread: destroying the check abandons it. By then it holds no file of the song's package, its
+    result is dropped, and it ends when the read in progress returns.
+*/
+class PlaybackController::OriginalCheck
+{
+public:
+    struct Result
+    {
+        OriginalAvailability availability;
+        std::unique_ptr<audio::FrameSource> source; // set when available
+        juce::String summary;                       // for the log
+        bool rejected = false;                      // the file is not the song's original, or cannot be read
+    };
+
+    OriginalCheck (const Dispatcher& dispatcher, OpenSong song, std::function<void (Result)> done);
+    ~OriginalCheck();
+
+private:
+    struct Work;
+
+    const std::shared_ptr<Work> work;
+    AbandonableTask<Result> task;
+};
+
+/** All the thread uses; it may outlive the check. */
+struct PlaybackController::OriginalCheck::Work
+{
+    explicit Work (OpenSong songToCheck)
+        : song (std::move (songToCheck))
+    {
+    }
+
+    /** Waits at most for a read of a stem, which is a local file. */
+    void closeStems()
+    {
+        const std::lock_guard lock (mutex);
+
+        for (auto& stem : stems)
+            stem.file.reset();
+    }
+
+    /** The check's own copy of a stem. Every use is under the mutex, so closeStems() can close the file. */
+    struct Stem final : audio::FrameSource
+    {
+        int getSampleRate() const noexcept override { return owner->song.song().source.sampleRate; }
+        std::int64_t getLengthInFrames() const noexcept override { return owner->song.song().source.frames; }
+
+        bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+        {
+            const std::lock_guard lock (owner->mutex);
+
+            if (file != nullptr)
+                return file->read (startFrame, destination, numFrames);
+
+            for (int channel = 0; channel < 2; ++channel)
+                juce::FloatVectorOperations::clear (destination[channel], numFrames);
+
+            return false;
+        }
+
+        Work* owner = nullptr;
+        std::unique_ptr<audio::FrameSource> file;
+    };
+
+    static Result refused (OriginalAvailability::Kind kind,
+                           const juce::String& reason,
+                           const juce::String& summary = {})
+    {
+        return { { kind, reason }, nullptr, summary };
+    }
+
+    Result run()
+    {
+        using Kind = OriginalAvailability::Kind;
+        const auto& source = song.song().source;
+        const auto isCancelled = [this] { return cancelled.load(); };
+
+        juce::AudioFormatManager formats;
+        formats.registerBasicFormats();
+
+        {
+            const std::lock_guard lock (mutex);
+
+            for (int i = 0; i < 4; ++i)
+            {
+                if (cancelled)
+                    return {};
+
+                auto& stem = stems[static_cast<size_t> (i)];
+                juce::String error;
+                stem.owner = this;
+                stem.file = openStem (song, i, formats, error);
+
+                if (stem.file == nullptr)
+                    return refused (Kind::unusable, error);
+            }
+        }
+
+        const auto identity = computeFingerprint (song.originalFile, {}, isCancelled);
+
+        if (cancelled)
+            return {};
+
+        if (! identity.ok() || ! (identity.fingerprint == SourceFingerprint { source.sha256, source.sizeBytes }))
+        {
+            auto result =
+                refused (Kind::unusable,
+                         identity.ok() ? juce::String ("The original does not match the cached source content.")
+                                       : identity.error);
+            result.rejected = true;
+            return result;
+        }
+
+        auto plan = audio::planOriginal (song.originalFile,
+                                         source.container,
+                                         formats,
+                                         source.frames,
+                                         source.sampleRate,
+                                         { &stems[0], &stems[1], &stems[2], &stems[3] },
+                                         isCancelled);
+
+        if (plan.usable)
+            return { { Kind::available, {} }, std::move (plan.source), plan.summary };
+
+        // The original matched the cached source byte for byte above, so a measured mismatch points at the stems.
+        return refused (plan.measured.measurable ? Kind::misaligned : Kind::unusable, plan.reason, plan.summary);
+    }
+
+    const OpenSong song;
+    std::atomic<bool> cancelled { false };
+    std::mutex mutex; // guards the stem files; never held while the original is read
+    std::array<Stem, 4> stems;
+};
+
+PlaybackController::OriginalCheck::OriginalCheck (const Dispatcher& dispatcher,
+                                                  OpenSong song,
+                                                  std::function<void (Result)> done)
+    : work (std::make_shared<Work> (std::move (song))),
+      task (
+          dispatcher,
+          [work = work]
+          {
+              auto result = work->run();
+              work->closeStems();
+              return result;
+          },
+          std::move (done))
+{
+}
+
+PlaybackController::OriginalCheck::~OriginalCheck()
+{
+    work->cancelled = true;
+    work->closeStems();
+}
 
 //==============================================================================
 PlaybackController::PlaybackController (audio::PlaybackEngine& engineToUse,
@@ -168,7 +268,6 @@ PlaybackController::PlaybackController (audio::PlaybackEngine& engineToUse,
 
 PlaybackController::~PlaybackController()
 {
-    alive->store (false);
     cancelPreparing();
     engine.unload();
 }
@@ -181,11 +280,10 @@ void PlaybackController::announce()
 
 void PlaybackController::cancelPreparing()
 {
-    if (cancelFlag != nullptr)
-        cancelFlag->store (true);
-
-    task.reset(); // waits for the background work; it checks the flag and returns quickly
-    cancelFlag.reset();
+    task.reset();          // waits for the stems to open: local files, a few milliseconds
+    originalCheck.reset(); // does not wait: the original's storage may be slow or gone
+    uncheckedOriginal.reset();
+    originalPending = false;
 }
 
 void PlaybackController::setSong (const std::optional<OpenSong>& song)
@@ -232,33 +330,78 @@ void PlaybackController::startPreparing (const OpenSong& song, std::int64_t keep
 {
     loadState = PlaybackState::preparing;
     failure = {};
-    originalAvailability = { song.originalAvailable ? OriginalAvailability::Kind::checking
-                                                    : OriginalAvailability::Kind::missing,
-                             song.originalNote };
+    originalPending = song.originalPending;
+    setOriginal (song);
     announce();
 
-    cancelFlag = std::make_shared<std::atomic<bool>> (false);
     task = std::make_unique<AsyncTask<std::shared_ptr<Prepared>>> (
         dispatcher,
-        [song, keepFrame, flag = cancelFlag] { return prepare (song, keepFrame, flag); },
+        [song, keepFrame] { return prepare (song, keepFrame); },
         [this] (std::shared_ptr<Prepared> prepared) { preparingFinished (std::move (prepared)); });
+}
+
+/** Notes what is known about the original, and that it needs checking if it was found. */
+void PlaybackController::setOriginal (const OpenSong& song)
+{
+    originalAvailability = { song.originalMissing() ? OriginalAvailability::Kind::missing
+                                                    : OriginalAvailability::Kind::checking,
+                             song.originalNote };
+
+    if (song.originalAvailable)
+        uncheckedOriginal = song;
+}
+
+void PlaybackController::originalResolved (const OpenSong& song)
+{
+    if (! originalPending || songKey != song.entry.key)
+        return;
+
+    originalPending = false;
+    setOriginal (song);
+
+    if (task == nullptr) // else the check starts when the stems are open
+        startOriginalCheck();
+
+    announce();
+}
+
+void PlaybackController::startOriginalCheck()
+{
+    if (! uncheckedOriginal)
+        return;
+
+    auto song = *std::exchange (uncheckedOriginal, std::nullopt);
+    const auto fileName = song.song().source.fileName;
+    originalCheck = std::make_unique<OriginalCheck> (
+        dispatcher,
+        std::move (song),
+        [this, fileName] (OriginalCheck::Result result)
+        {
+            if (result.summary.isNotEmpty())
+                logInfo ("Original A/B for " + fileName + ": " + result.summary);
+
+            if (! result.availability.isAvailable())
+                logWarning ("Original A/B disabled for " + fileName + ": " + result.availability.reason);
+
+            originalChecked (std::move (result.availability), std::move (result.source), result.rejected);
+        });
 }
 
 void PlaybackController::preparingFinished (std::shared_ptr<Prepared> prepared)
 {
     task.reset();
-    cancelFlag.reset();
 
     if (prepared->key != songKey)
         return;
 
     if (prepared->error.isNotEmpty())
     {
-        logWarning ("Cannot play " + prepared->key + ": " + prepared->error);
+        logWarning ("Cannot play " + songKey + ": " + prepared->error);
         engine.unload();
         if (mixService != nullptr)
             mixService->endSong();
         engineHasSong = false;
+        cancelPreparing(); // the original is of no use without the stems
         failure = prepared->error;
         originalAvailability = {};
         loadState = PlaybackState::failed;
@@ -266,9 +409,31 @@ void PlaybackController::preparingFinished (std::shared_ptr<Prepared> prepared)
         return;
     }
 
-    originalAvailability = prepared->availability;
+    startOriginalCheck();
     waiting = std::move (prepared);
     loadWhenPossible();
+}
+
+void PlaybackController::originalChecked (OriginalAvailability availability,
+                                          std::unique_ptr<audio::FrameSource> source,
+                                          bool rejected)
+{
+    originalCheck.reset();
+    originalAvailability = std::move (availability);
+
+    if (originalAvailability.isAvailable())
+    {
+        if (waiting != nullptr)
+            waiting->original = std::move (source); // no device yet: it is loaded together with the stems
+        else if (! engine.attachOriginal (std::move (source)))
+            originalAvailability = { OriginalAvailability::Kind::unusable,
+                                     "The audio engine could not load the original." };
+    }
+
+    if (rejected && onOriginalRejected)
+        onOriginalRejected (songKey, originalAvailability.reason);
+
+    announce();
 }
 
 void PlaybackController::loadWhenPossible()
@@ -294,6 +459,7 @@ void PlaybackController::loadWhenPossible()
     {
         failure = "The audio engine could not load this song.";
         logWarning (failure);
+        cancelPreparing(); // the original is of no use without the stems
         engineHasSong = false;
         loadState = PlaybackState::failed;
         originalAvailability = {};
@@ -420,6 +586,7 @@ PlaybackView PlaybackController::view() const
         return v;
 
     v.originalSelected = engine.isOriginalSelected();
+    v.stemsStandIn = engine.isStemMixStandingIn();
     v.buffering = engine.isBuffering();
     v.underruns = engine.getUnderrunCount();
     v.durationSeconds = engine.getDurationSeconds();

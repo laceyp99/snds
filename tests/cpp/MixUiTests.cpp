@@ -697,6 +697,8 @@ private:
         view.originalSelected = true;
         expect (MixPanel::describeNote (view).contains ("Original is playing and bypasses mix controls"));
         expect (MixPanel::describeNote (view).contains ("Output protection"));
+        view.stemsStandIn = true;
+        expect (MixPanel::describeNote (view).contains ("shape Stem Mix"), "the original is not what sounds yet");
         view.device.state = audio::DeviceStatus::State::lost;
         expect (MixPanel::describeNote (view).contains ("No audio output"), "nothing can be heard: say so first");
     }

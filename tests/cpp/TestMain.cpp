@@ -198,7 +198,7 @@ int runFakePublish (const std::string& request, const std::string& mode)
         return 13;
     }
 
-    juce::Thread::sleep (150);
+    juce::Thread::sleep (mode.starts_with ("publish-audio") ? 1500 : 150);
     emit (stageEvent ("normalizing", 3));
     emit (stageEvent ("analyzing_bpm", 4));
     emit (stageEvent ("validating", 5));
@@ -215,7 +215,29 @@ int runFakePublish (const std::string& request, const std::string& mode)
                        document.getProperty ("source").getDynamicObject()->setProperty ("path", source["path"]);
                        document.getProperty ("source").getDynamicObject()->setProperty (
                            "fileName", juce::File (source["path"].toString()).getFileName());
+
+                       if (mode == "publish-audio-short")
+                       {
+                           constexpr int frames = 22050;
+                           auto* const published = document.getProperty ("source").getDynamicObject();
+                           published->setProperty ("frames", frames);
+                           published->setProperty ("durationSeconds", 0.5);
+
+                           for (const auto* name : snds::SongMetadata::stemNames())
+                               document.getProperty ("stems")[name].getDynamicObject()->setProperty ("frames", frames);
+                       }
                    });
+
+    // Playable stems: copies of the source, which must be as long as the fixture says (10 s at 44.1 kHz).
+    // The short song takes them from short.wav (0.5 s), next to the source.
+    if (mode.starts_with ("publish-audio"))
+    {
+        const juce::File song (source["path"].toString());
+        const auto audio = mode == "publish-audio-short" ? song.getSiblingFile ("short.wav") : song;
+
+        for (const auto* name : snds::SongMetadata::stemNames())
+            audio.copyFileTo (cacheDir.getChildFile (juce::String (name) + ".wav"));
+    }
 
     // The real worker moves the staged artwork into the package and leaves the folder empty.
     for (const auto& file : jobDir.findChildFiles (juce::File::findFiles, false))
@@ -240,7 +262,8 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "publish" || mode == "cuda-fail" || mode == "disk-full" || mode == "conflict")
+    if (mode == "publish" || mode.starts_with ("publish-audio") || mode == "cuda-fail" || mode == "disk-full"
+        || mode == "conflict")
         return runFakePublish (request, mode);
 
     if (mode == "fail")
@@ -283,12 +306,13 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "hang" || mode == "grandchild")
+    if (mode == "hang" || mode == "hang-cuda" || mode == "grandchild")
     {
         if (mode == "grandchild")
             spawnGrandchild (executable);
 
-        emit (acceptedEvent);
+        emit (mode == "hang-cuda" ? R"({"protocol":1,"type":"accepted","jobId":"job1","device":"cuda"})"
+                                  : acceptedEvent);
         emit (stageEvent ("decoding", 1));
         sleepForever(); // ignores the cancel line and stdin closing
         return 0;

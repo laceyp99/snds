@@ -96,6 +96,18 @@ void SongPanel::setLocateEnabled (bool enabled)
     locateButton.setEnabled (enabled);
 }
 
+void SongPanel::setOriginalUnavailable (const juce::String& reason)
+{
+    if (! song)
+        return;
+
+    song->originalAvailable = false;
+    song->originalNote = reason;
+    locateButton.setVisible (true);
+    resized();
+    repaint();
+}
+
 void SongPanel::setSong (const std::optional<OpenSong>& newSong)
 {
     song = newSong;
@@ -122,10 +134,18 @@ void SongPanel::setSong (const std::optional<OpenSong>& newSong)
     if (! song)
         exitFullscreen();
 
-    locateButton.setVisible (song.has_value() && ! song->originalAvailable);
+    locateButton.setVisible (song.has_value() && song->originalMissing());
     resized();
     repaint();
     updateDetail();
+}
+
+void SongPanel::updateOriginal (const OpenSong& resolved)
+{
+    song = resolved;
+    locateButton.setVisible (song->originalMissing());
+    resized();
+    repaint();
 }
 
 void SongPanel::setCoveredArea (juce::Rectangle<int> area)
@@ -450,7 +470,7 @@ void SongPanel::paint (juce::Graphics& g)
         paintSpeaker (g);
 
     // Only when it needs action: the original is unavailable (Locate Original sits beside this).
-    if (! warningArea.isEmpty() && song && ! song->originalAvailable)
+    if (! warningArea.isEmpty() && song && song->originalMissing())
     {
         g.setColour (theme::warning);
         g.setFont (juce::FontOptions (12.0f));
@@ -466,7 +486,7 @@ void SongPanel::resized()
     auto area = getLocalBounds();
 
     // Only when the original is unavailable: why, with Locate Original beside it, under the controls.
-    const bool locating = song.has_value() && ! song->originalAvailable;
+    const bool locating = song.has_value() && song->originalMissing();
     warningArea = {};
 
     if (locating)

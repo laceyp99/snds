@@ -100,14 +100,20 @@ private:
         beginTest ("Streaming: the seek target packs a generation and a 40-bit position");
         SeekTarget target (1234);
         expect (target.load() == SeekTarget::Value { 0, 1234 });
-        const auto next = target.publish (SeekTarget::maxFrame);
-        expect (next == SeekTarget::Value { 1, SeekTarget::maxFrame });
-        expect (target.load() == next);
+        const SeekTarget::Value next { 1, SeekTarget::maxFrame };
+        target.request (SeekTarget::maxFrame);
+        expect (target.isWaiting() && target.loadRequested() == next);
+        expect (target.load() == SeekTarget::Value { 0, 1234 }, "the streams stay until it is published");
+        target.publish();
+        expect (! target.isWaiting() && target.load() == next);
 
-        for (int i = 0; i < (1 << 24); i += 1 << 20)
-            target.publish (i); // wraps without disturbing the position
+        for (int i = 2; i < (1 << 24) + 10; ++i)
+        {
+            target.request (i & 0xFFFF);
+            target.publish(); // the generation wraps without disturbing the position
+        }
 
-        expect (target.load().frame < (1 << 24));
+        expect (! target.isWaiting() && target.load() == SeekTarget::Value { 9, 9 });
     }
 
     void testPrefetchOrder()
@@ -202,7 +208,9 @@ private:
             }
 
             position = targets[seeks];
-            generation = seek.publish (position).generation;
+            seek.request (position);
+            seek.publish();
+            generation = seek.load().generation;
             thread.notify();
             ++seeks;
         }

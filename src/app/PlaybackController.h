@@ -7,7 +7,6 @@
 #include "audio/OriginalAlignment.h"
 #include "audio/PlaybackEngine.h"
 
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -17,7 +16,7 @@ namespace snds
 enum class PlaybackState
 {
     unloaded,  // no song
-    preparing, // opening the stems and checking the original (background)
+    preparing, // opening the stems (background), or waiting for an audio device
     ready,     // loaded, at the start
     playing,
     paused,
@@ -53,7 +52,8 @@ struct PlaybackView
 
     bool looping = false;
     bool originalSelected = false;
-    bool buffering = false; // waiting for read-ahead after a start, seek or underrun
+    bool stemsStandIn = false; // the original is selected but still loading or behind: the stems sound
+    bool buffering = false;    // waiting for read-ahead after a start, seek or underrun
     int underruns = 0;
 
     double positionSeconds = 0.0;
@@ -61,6 +61,7 @@ struct PlaybackView
     double fraction = 0.0; // position / duration, 0..1
 
     bool hasSong() const noexcept { return state != PlaybackState::unloaded && state != PlaybackState::failed; }
+    bool playsOriginal() const noexcept { return originalSelected && ! stemsStandIn; }
     bool deviceUsable() const noexcept { return device.isUsable(); }
     bool canPlay() const noexcept
     {
@@ -75,9 +76,10 @@ struct PlaybackView
 
 /** Loads the open song into the PlaybackEngine and exposes the transport to the UI.
 
-    A song is opened off the message thread (stem files validated against song.json, the original
-    hashed against the cached source and aligned with the stems by planOriginal), then handed to
+    A song is opened off the message thread (stem files validated against song.json), then handed to
     the engine, paused at the start. If no audio device is running yet the prepared song waits for one.
+    The original is checked after that, without holding up Play: hashed against the cached source and
+    aligned with the stems by planOriginal, then added to the engine, playing or not.
 
     Message thread only. The engine's own callback is the only other thread that touches playback.
 */
@@ -95,9 +97,16 @@ public:
         ticks are not announced: poll view(). */
     std::function<void()> onChanged;
 
+    /** The candidate failed its fingerprint check. Reports the song key and reason on the message thread. */
+    std::function<void (const juce::String&, const juce::String&)> onOriginalRejected;
+
     /** Opens `song` (or unloads for nullopt). Opening the same song again, as happens when its
         original is located, keeps the playhead and leaves the transport paused. */
     void setSong (const std::optional<OpenSong>& song);
+
+    /** The original of the loaded song, opened with originalPending, was found or is missing. A found one is
+        checked and joins like any other. Ignored for another song, or once the original was located. */
+    void originalResolved (const OpenSong& song);
 
     /** Releases every file of `key` before it is deleted from the cache. */
     void releaseSong (const juce::String& key);
@@ -120,9 +129,14 @@ public:
     struct Prepared;
 
 private:
+    class OriginalCheck;
+
     void announce();
     void startPreparing (const OpenSong& song, std::int64_t keepFrame);
     void preparingFinished (std::shared_ptr<Prepared> prepared);
+    void setOriginal (const OpenSong& song);
+    void startOriginalCheck();
+    void originalChecked (OriginalAvailability availability, std::unique_ptr<audio::FrameSource> source, bool rejected);
     void loadWhenPossible();
     void cancelPreparing();
 
@@ -141,8 +155,9 @@ private:
     std::shared_ptr<Prepared> waiting; // prepared, but no device to load it into yet
 
     std::unique_ptr<AsyncTask<std::shared_ptr<Prepared>>> task;
-    std::shared_ptr<std::atomic<bool>> cancelFlag;
-    std::shared_ptr<std::atomic<bool>> alive { std::make_shared<std::atomic<bool>> (true) };
+    std::unique_ptr<OriginalCheck> originalCheck; // null when none is running
+    std::optional<OpenSong> uncheckedOriginal;    // the song with its original, until the check starts
+    bool originalPending = false;                 // the original is still being looked for
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlaybackController)
 };

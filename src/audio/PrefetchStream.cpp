@@ -10,7 +10,8 @@ PrefetchStream::PrefetchStream (std::unique_ptr<FrameSource> sourceToUse,
                                 std::int64_t limitFrames,
                                 int ringSize,
                                 int chunkSize,
-                                const std::atomic<bool>* loopFlag)
+                                const std::atomic<bool>* loopFlag,
+                                const PrefetchStream* playingAlready)
     : source (std::move (sourceToUse)),
       seekTarget (target),
       limit (limitFrames),
@@ -32,9 +33,15 @@ PrefetchStream::PrefetchStream (std::unique_ptr<FrameSource> sourceToUse,
     producerGeneration = initial.generation;
     consumerGeneration = initial.generation;
     producerStart = initial.frame;
+
+    if (playingAlready != nullptr)
+        if (const auto other = unpack (playingAlready->consumed.load (std::memory_order_acquire));
+            other.generation == initial.generation)
+            producerHead = consumerTail = other.count;
+
     publishedStart.store (producerStart);
-    published.store (pack ({ producerGeneration, 0 }));
-    consumed.store (pack ({ producerGeneration, 0 }));
+    published.store (pack ({ producerGeneration, producerHead }));
+    consumed.store (pack ({ producerGeneration, consumerTail }));
 }
 
 std::size_t PrefetchStream::getReservedBytes() const noexcept
@@ -62,12 +69,21 @@ bool PrefetchStream::produce()
 
     const auto consumerCounter = unpack (consumed.load (std::memory_order_acquire));
     const auto tail = consumerCounter.generation == producerGeneration ? consumerCounter.count : 0;
+
+    if (tail > producerHead)
+    {
+        // The consumer moved on without what was still to be read: carry on from there.
+        producerHead = tail;
+        published.store (pack ({ producerGeneration, producerHead }), std::memory_order_release);
+    }
+
     const auto free = static_cast<std::int64_t> (ringFrames) - (producerHead - tail);
-    // Past the limit, a looping stream carries on from frame 0 (chunks never straddle the wrap).
+    // At the end of a lap a looping stream carries on from frame 0 (chunks never straddle the wrap). A lap
+    // that was begun is always read to its end, also when the loop is turned off during it.
     const auto absolute = producerStart + producerHead;
-    const bool wraps = absolute >= limit && loop != nullptr && loop->load (std::memory_order_relaxed);
-    const auto sourceFrame = wraps ? absolute % limit : absolute;
-    const auto remaining = absolute >= limit && ! wraps ? 0 : limit - sourceFrame;
+    const auto sourceFrame = absolute % limit;
+    const bool stops = isEndOfLap (absolute) && ! (loop != nullptr && loop->load (std::memory_order_relaxed));
+    const auto remaining = stops ? 0 : limit - sourceFrame;
 
     if (remaining <= 0 || free < std::min<std::int64_t> (chunkFrames, remaining))
         return didWork;
@@ -75,12 +91,17 @@ bool PrefetchStream::produce()
     const auto count = static_cast<int> (std::min<std::int64_t> ({ chunkFrames, free, remaining }));
     float* destinations[2] = { scratch[0].data(), scratch[1].data() };
 
-    if (! source->read (sourceFrame, destinations, count))
+    const bool ok = source->read (sourceFrame, destinations, count);
+
+    if (! ok)
         readFailures.fetch_add (1, std::memory_order_relaxed);
 
     // A slow read may have been overtaken by a seek: drop the chunk, the next call restarts.
     if (seekTarget.load().generation != producerGeneration)
         return true;
+
+    if (! ok) // before `published`: whoever sees these frames sees that they are not the source's
+        failed.store (pack ({ producerGeneration, producerHead + count }), std::memory_order_relaxed);
 
     const auto slot = static_cast<int> (producerHead % ringFrames);
     const auto firstPart = std::min (count, ringFrames - slot);
@@ -111,7 +132,7 @@ int PrefetchStream::available (std::uint32_t generation) noexcept
     }
 
     const auto head = unpack (published.load (std::memory_order_acquire));
-    return head.generation == generation ? static_cast<int> (head.count - consumerTail) : 0;
+    return head.generation == generation ? static_cast<int> (std::max<std::int64_t> (0, head.count - consumerTail)) : 0;
 }
 
 bool PrefetchStream::read (std::uint32_t generation, float* const* destination, int numFrames) noexcept
@@ -145,6 +166,25 @@ bool PrefetchStream::read (std::uint32_t generation, float* const* destination, 
     return true;
 }
 
+bool PrefetchStream::catchUp (std::uint32_t generation, std::int64_t count) noexcept
+{
+    available (generation); // adopts the generation
+
+    if (consumerTail < count)
+    {
+        consumerTail = count;
+        consumed.store (pack ({ generation, consumerTail }), std::memory_order_release);
+    }
+
+    return consumerTail == count;
+}
+
+bool PrefetchStream::holdsFailedReads (std::uint32_t generation) const noexcept
+{
+    const auto end = unpack (failed.load (std::memory_order_relaxed));
+    return end.generation == generation && end.count > consumerTail;
+}
+
 int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept
 {
     const auto head = unpack (published.load (std::memory_order_acquire));
@@ -153,19 +193,25 @@ int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept
         return 0;
 
     const auto tail = unpack (consumed.load (std::memory_order_acquire));
-    return static_cast<int> (head.count - (tail.generation == generation ? tail.count : 0));
+    return static_cast<int> (std::max<std::int64_t> (0, head.count - (tail.generation == generation ? tail.count : 0)));
 }
 
 bool PrefetchStream::hasReachedLimit (std::uint32_t generation) const noexcept
 {
     const auto head = unpack (published.load (std::memory_order_acquire));
-    return head.generation == generation && publishedStart.load (std::memory_order_relaxed) + head.count >= limit;
+    const auto tail = unpack (consumed.load (std::memory_order_acquire));
+    const bool behind = tail.generation == generation && tail.count > head.count; // it carries on from the tail
+    return head.generation == generation && ! behind
+        && isEndOfLap (publishedStart.load (std::memory_order_relaxed) + head.count);
 }
 
 //==============================================================================
-PrefetchThread::PrefetchThread (juce::String name)
-    : juce::Thread (std::move (name))
+PrefetchThread::PrefetchThread (juce::String name, PrefetchThread* leaderToUse)
+    : juce::Thread (std::move (name)),
+      isLed (leaderToUse != nullptr)
 {
+    if (leaderToUse != nullptr)
+        leaderToUse->follower = this;
 }
 
 PrefetchThread::~PrefetchThread()
@@ -190,6 +236,13 @@ void PrefetchThread::stop()
     stopThread (5000);
 }
 
+bool PrefetchThread::stopWithin (int timeoutMs)
+{
+    signalThreadShouldExit();
+    wake.signal();
+    return waitForThreadToExit (timeoutMs);
+}
+
 void PrefetchThread::run()
 {
     while (! threadShouldExit())
@@ -197,10 +250,16 @@ void PrefetchThread::run()
         bool didWork = false;
 
         for (auto* stream : streams)
-            didWork = stream->produce() || didWork;
+            if (stream->produce())
+            {
+                didWork = true;
+
+                if (follower != nullptr)
+                    follower->notify();
+            }
 
         if (! didWork)
-            wake.wait (5);
+            wake.wait (isLed ? 100 : 5);
     }
 }
 } // namespace snds::audio

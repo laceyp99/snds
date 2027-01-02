@@ -108,13 +108,39 @@ MainComponent::MainComponent (WorkerLocation location,
         songPanel.setController (playback.get());
         transport.setController (playback.get());
         songPanel.setMixService (&audio->mix()); // the visuals read the newest processor's analysis
-        audio->devices().onStatusChanged = [this] (const audio::DeviceStatus&)
+        preview = std::make_unique<SongPreview> (audio->devices().getManager(), audio->engine());
+        preview->onChanged = [this] { importPanel.setListening (preview->isListening(), preview->getNote()); };
+        importPanel.onListen = [this]
         {
+            if (preview->isListening())
+                preview->stop();
+            else if (session != nullptr)
+                preview->start (session->status().sourceFile);
+        };
+        audio->devices().onStatusChanged = [this] (const audio::DeviceStatus& device)
+        {
+            if (! device.isUsable())
+                preview->stop();
+
+            importPanel.setListenAllowed (device.isUsable());
             playback->deviceStatusChanged();
             transport.refresh();
             updateActionsAllowed();
         };
-        playback->onChanged = [this] { transport.refresh(); };
+        playback->onChanged = [this]
+        {
+            carryOnListening();
+            transport.refresh();
+        };
+        playback->onOriginalRejected = [this] (const juce::String& key, const juce::String& reason)
+        {
+            if (session != nullptr && session->rejectOriginal (key, reason))
+            {
+                songPanel.setOriginalUnavailable (reason);
+                refreshSongCard();
+            }
+        };
+        importPanel.setListenAllowed (audio->devices().getStatus().isUsable());
         playback->deviceStatusChanged(); // the device may have started before this window
     }
 
@@ -133,6 +159,7 @@ MainComponent::MainComponent (WorkerLocation location,
     if (paths.has_value())
     {
         cache = std::make_unique<CacheStore> (*paths);
+        cache->recoverReplacements();
         originals = std::make_unique<OriginalLocations> (paths->home.getChildFile ("originals.json"));
 
         SessionEnvironment environment;
@@ -151,6 +178,10 @@ MainComponent::MainComponent (WorkerLocation location,
         session = std::make_unique<SongSession> (std::move (environment));
         session->onStatusChanged = [this] (const SessionStatus& status)
         {
+            // A song that was just prepared is opened next, which takes over from the preview.
+            if (preview != nullptr && status.state != SessionState::preparing && ! status.justPrepared)
+                preview->stop();
+
             importPanel.setStatus (status);
             songPanel.setLocateEnabled (! status.isBusy());
             updateActionsAllowed();
@@ -172,6 +203,13 @@ MainComponent::MainComponent (WorkerLocation location,
             if (cacheWindow != nullptr)
                 cacheWindow->view().setOpenKey (song.entry.key);
 
+            if (preview != nullptr)
+            {
+                listenedToSeconds =
+                    preview->isListening() ? std::optional (preview->getPositionSeconds()) : std::nullopt;
+                preview->stop();
+            }
+
             songPanel.setSong (song);
             if (playback != nullptr)
                 playback->setSong (song);
@@ -183,6 +221,20 @@ MainComponent::MainComponent (WorkerLocation location,
             updateActionsAllowed();
             setSongsRequested (false); // straight to the player
             refreshSongCard();         // a Locate that just passed: an open card shows the original
+        };
+
+        session->onOriginalResolved = [this] (const OpenSong& song)
+        {
+            if (song.originalAvailable)
+                recordRecent (song);
+
+            songPanel.updateOriginal (song);
+
+            if (playback != nullptr)
+                playback->originalResolved (song);
+
+            refreshLibrary();
+            refreshSongCard();
         };
 
         session->onSongClosed = [this]
@@ -265,6 +317,7 @@ MainComponent::~MainComponent()
     // Cancels a check in progress and kills the worker process of a running job.
     checker.reset();
     session.reset();
+    preview.reset();
     playback.reset(); // unloads the engine, so no stream still has the song files open
     quarantineTask.reset();
     libraryTask.reset();
@@ -312,10 +365,12 @@ void MainComponent::refreshLibrary()
         originalPaths.push_back (known ? *known : juce::File (song.sourcePath));
     }
 
-    libraryTask = std::make_unique<AsyncTask<std::vector<LibraryItem>>> (
+    // The task may outlive this window (an original can be on a share that no longer answers), so it
+    // reads the cache through its own store.
+    libraryTask = std::make_unique<AbandonableTask<std::vector<LibraryItem>>> (
         messageThreadDispatcher(),
-        [store = cache.get(), recents = std::move (recents), originalPaths = std::move (originalPaths)]
-        { return buildRecentItems (recents, originalPaths, store->listPlayableEntries()); },
+        [dataPaths = *paths, recents = std::move (recents), originalPaths = std::move (originalPaths)]
+        { return buildRecentItems (recents, originalPaths, CacheStore (dataPaths).listPlayableEntries()); },
         [this] (std::vector<LibraryItem> items)
         {
             libraryTask.reset();
@@ -374,6 +429,24 @@ void MainComponent::chooseOriginalFile()
                               if (safe != nullptr && safe->session != nullptr && fc.getResult() != juce::File())
                                   safe->session->locateOriginal (fc.getResult());
                           });
+}
+
+/** The song that was listened to while it was prepared plays on once its stems are loaded. */
+void MainComponent::carryOnListening()
+{
+    const auto view = playback->view();
+
+    if (! listenedToSeconds || (view.state == PlaybackState::preparing && view.deviceUsable()))
+        return;
+
+    const auto seconds = *std::exchange (listenedToSeconds, std::nullopt);
+
+    // Not if its stems failed to load, the device went away, or it is over: play() would start it again.
+    if (view.canPlay() && seconds < view.durationSeconds)
+    {
+        playback->seekToFraction (seconds / view.durationSeconds);
+        playback->play();
+    }
 }
 
 void MainComponent::recordRecent (const OpenSong& song)
@@ -468,7 +541,7 @@ DiagnosticsInput MainComponent::gatherDiagnosticsInput() const
     {
         input.forceCpu = settings->getForceCpu();
         input.customAudioDevice = settings->getAudioDeviceState().isNotEmpty();
-        input.recents = settings->getRecentSongs();
+        input.recentSongCount = settings->getRecentSongs().size();
     }
 
     if (audio != nullptr)

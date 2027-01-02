@@ -84,6 +84,9 @@ inline audio::PlaybackSources makeMarkerSources (int rate, std::int64_t frames, 
     return sources;
 }
 
+/** Heap allocations and releases `work` makes on this thread (see AudioCallbackAuditTests.cpp). */
+long long countHeapUse (const std::function<void()>& work);
+
 struct Rendered
 {
     std::vector<float> left, right;
@@ -91,6 +94,16 @@ struct Rendered
 
     std::int64_t size() const noexcept { return static_cast<std::int64_t> (left.size()); }
 };
+
+inline double largestStep (const std::vector<float>& samples, std::size_t from = 0)
+{
+    double largest = 0.0;
+
+    for (auto i = from + 1; i < samples.size(); ++i)
+        largest = std::max (largest, std::abs (static_cast<double> (samples[i]) - samples[i - 1]));
+
+    return largest;
+}
 
 /** Drives the engine's process() the way a device would, but offline: no audio device, and
     before each block it waits for the prefetch thread so the render never underruns. */

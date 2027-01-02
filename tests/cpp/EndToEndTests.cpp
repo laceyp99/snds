@@ -324,7 +324,8 @@ private:
         logMessage ("Reopen took " + juce::String (seconds, 1) + " s");
         expect (rig.session->openSong().has_value());
         expect (! rig.sawState (State::awaitingArtwork) && ! rig.sawState (State::preparing));
-        expect (rig.session->openSong() && rig.session->openSong()->originalAvailable);
+        expect (rig.queue.pumpUntil (
+            [&] { return rig.session->openSong() && rig.session->openSong()->originalAvailable; }, 60000));
         expectEquals (rig.opens, 1);
     }
 
@@ -354,7 +355,7 @@ private:
             return;
 
         expect (rig.session->openSong()->entry.isPlayable());
-        expect (! rig.session->openSong()->originalAvailable);
+        expect (rig.queue.pumpUntil ([&] { return rig.session->openSong()->originalMissing(); }, 60000));
         logMessage ("Missing-original note: " + rig.session->openSong()->originalNote);
 
         const auto impostor = writeSine (scratch.child ("elsewhere\\impostor.wav"), 523.0, 6.0);

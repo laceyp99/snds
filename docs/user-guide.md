@@ -74,6 +74,10 @@ and six numbered steps: "Reading the audio (1 of 6)", "Separating stems", "Align
 The estimate reads "about X left in this step" and shows the time spent so far, with "GPU" or
 "CPU". It is per step on purpose, because the total is not predictable. [Measured times](testing.md#measured-baselines) give a feel for it.
 
+- **Listen** plays your file, as it is, while you wait. It never starts by itself, and it does not make the
+  stems ready any sooner. Press **Stop listening** to end it. If another song is open it pauses, keeping its place
+  and its mix; playing it ends listening. When the prepared song opens while you listen, it carries on from
+  about the same time. Cancelling, a failed step and a lost audio device also stop it.
 - **Cancel** stops the worker right away, removes the unfinished files, and leaves nothing
   playable behind. Your original is untouched.
 - Only one song is prepared at a time. Import is disabled until it finishes.
@@ -96,8 +100,8 @@ has the technical text.
   apply when the mix is heard again. The FX panel's note says why.
   Both modes share final output protection at -0.3 dBFS, so peaks above that ceiling are reduced.
 - Before enabling Original, SNDS checks the source file's size and SHA-256 in the background,
-  then checks alignment. A changed or unreadable original disables A/B while its prepared stems
-  remain playable.
+  then checks alignment. You can play the song meanwhile. A changed or unreadable original
+  disables A/B while its prepared stems remain playable.
 - If the original moved or changed, Stem Mix still plays. The **A | B** switch is greyed out, and
   the player says "Original unavailable." with the reason. Press
   **Locate Original...** and pick the file. SNDS checks its size and hash, so a different file
@@ -199,7 +203,16 @@ touching the cache.
 
 Prepared songs reopen without running separation again. Source identity and alignment checks
 run in the background; their time depends on the original's size and storage speed. Songs live in
-`%LOCALAPPDATA%\snds\cache`. Nothing is removed unless you remove it.
+`%LOCALAPPDATA%\snds\cache`. If you reimport a damaged or incompatible song, SNDS keeps
+the old package until the replacement passes validation. Cancelling or failing preparation
+leaves the previous package in place. After a successful swap, the new song uses the
+artwork you just chose and the newly detected tempo. Previous BPM edits are lost.
+
+If SNDS cannot move the previous song aside, close SNDS and check the cache folder in
+File Explorer. A folder ending in `.previous` is a backup. If a folder with the same name
+without that suffix also exists, move the backup somewhere safe outside the cache before
+retrying the import. If only the backup exists, leave it in place and restart SNDS so it
+can restore the song.
 
 **Song cache...** lists every folder in the cache: playable songs (length, size, prepared date),
 entries made by another SNDS version, and damaged ones, each with the reason. The summary shows
