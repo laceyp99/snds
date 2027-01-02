@@ -18,7 +18,7 @@ struct CacheEntry
 {
     juce::String key; // the folder name
     juce::File directory;
-    juce::int64 sizeBytes = 0; // everything under the folder
+    juce::int64 sizeBytes = 0; // everything under the folder, see SongLoadResult::folderBytes
     SongLoadResult::Status status = SongLoadResult::Status::corrupt;
     juce::String reason;              // why it is not complete; empty when complete
     std::optional<SongMetadata> song; // present only when complete

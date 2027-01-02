@@ -117,11 +117,11 @@ CacheEntry CacheStore::classify (const juce::File& directory) const
     CacheEntry entry;
     entry.key = directory.getFileName();
     entry.directory = directory;
-    entry.sizeBytes = folderSizeBytes (directory);
 
     auto loaded = loadSongPackage (directory, compatibility);
     entry.status = loaded.status;
     entry.reason = loaded.reason;
+    entry.sizeBytes = loaded.folderBytes;
 
     if (loaded.isComplete())
         entry.song = std::move (loaded.metadata);

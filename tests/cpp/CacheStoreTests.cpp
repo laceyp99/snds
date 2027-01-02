@@ -2,10 +2,12 @@
 
 #include "SongFixtures.h"
 #include "TestHelpers.h"
+#include "app/CacheOverview.h"
 #include "app/CacheStore.h"
 #include "model/SourceFingerprint.h"
 
 #include <limits>
+#include <map>
 
 namespace snds
 {
@@ -275,6 +277,86 @@ private:
                 expectEquals (entries[1].key, older.key());
                 expect (! entries[2].isPlayable());
             }
+        }
+
+        beginTest ("Odd folders get the same status, reason and size as asking Windows about each file");
+        {
+            const test::ScopedTempDirectory temp;
+            const auto cache = temp.child ("cache");
+            const CacheStore store (cache, temp.child ("jobs"));
+            const auto withArtwork = [] (juce::DynamicObject& d)
+            { d.getProperty ("artwork").getDynamicObject()->setProperty ("file", "artwork.png"); };
+
+            std::map<juce::String, juce::String> expected; // folder name to reason; empty when complete
+            const auto add = [&] (const juce::String& pair, const juce::String& reason, const auto& edit)
+            {
+                const auto package = songWithSha (pair).write (cache, edit);
+                expected[package.getFileName()] = reason;
+                return package;
+            };
+
+            add ("a1", {}, nullptr);
+            add ("a2", "bass.wav is missing", nullptr).getChildFile ("bass.wav").deleteFile();
+            add ("a3", "artwork.png is missing", withArtwork);
+
+            const auto extra = add ("a4", {}, nullptr);
+            extra.getChildFile ("notes.txt").replaceWithText ("hello");
+            extra.getChildFile ("more\\deep").createDirectory();
+            extra.getChildFile ("more\\deep\\extra.wav").replaceWithText ("0123456789");
+
+            const auto nested = add ("a5", "drums.wav is missing", nullptr); // a stem in the wrong place
+            nested.getChildFile ("more").createDirectory();
+            nested.getChildFile ("drums.wav").moveFileTo (nested.getChildFile ("more\\drums.wav"));
+
+            add ("a6", {}, nullptr).getChildFile ("vocals.wav").replaceWithText ({});
+            add ("a7", "song.json is not a JSON object", nullptr).getChildFile ("song.json").replaceWithText ({});
+
+            const auto upper = add ("a8", {}, withArtwork);
+            upper.getChildFile ("drums.wav").moveFileTo (upper.getChildFile ("DRUMS.WAV"));
+            upper.getChildFile ("song.json").moveFileTo (upper.getChildFile ("Song.JSON"));
+            upper.getChildFile ("Artwork.PNG").replaceWithText ("png");
+
+            const auto folders = add ("a9", "other.wav is missing", nullptr); // a folder is not a stem
+            folders.getChildFile ("other.wav").deleteFile();
+            folders.getChildFile ("other.wav").createDirectory();
+
+            add ("b1",
+                 "cacheSchema 2 is not supported (expected 1)",
+                 [] (juce::DynamicObject& d) { d.setProperty ("cacheSchema", 2); });
+
+            cache.getChildFile ("empty").createDirectory();
+            expected["empty"] = "song.json is missing";
+            cache.getChildFile ("foreign\\sub").createDirectory();
+            cache.getChildFile ("foreign\\sub\\song.json").replaceWithText ("{}");
+            expected["foreign"] = "song.json is missing";
+
+            // The whole song is somewhere else and the cache holds only a link to it.
+            const auto linked = songWithSha ("b2");
+            const auto target = linked.write (temp.child ("elsewhere"));
+            juce::ChildProcess mklink;
+            expect (mklink.start (juce::StringArray { "cmd.exe",
+                                                      "/c",
+                                                      "mklink",
+                                                      "/J",
+                                                      cache.getChildFile (linked.key()).getFullPathName(),
+                                                      target.getFullPathName() }));
+            mklink.waitForProcessToFinish (10000);
+            expected[linked.key()] = {};
+
+            cache.getChildFile ("loose.txt").replaceWithText ("not in any song folder");
+
+            const auto overview = readCacheOverview (store);
+            expectEquals (static_cast<int> (overview.entries.size()), static_cast<int> (expected.size()));
+
+            for (const auto& entry : overview.entries)
+            {
+                expectEquals (entry.reason, expected[entry.key], entry.key);
+                expect (entry.isPlayable() == entry.reason.isEmpty(), entry.key);
+                expect (entry.status != Status::incompatible || entry.reason.startsWith ("cacheSchema"), entry.key);
+                expect (entry.sizeBytes == folderSizeBytes (entry.directory), entry.key + ": size");
+            }
+
+            expect (overview.usage.cacheBytes == store.usage().cacheBytes, "loose files count too");
         }
 
         beginTest ("Missing cache and jobs folders are simply empty");

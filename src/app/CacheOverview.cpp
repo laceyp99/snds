@@ -14,7 +14,17 @@ int CacheOverview::playableCount() const noexcept
 
 CacheOverview readCacheOverview (const CacheStore& store)
 {
-    return { store.listEntries(), store.usage() };
+    CacheOverview overview { store.listEntries(), {} };
+
+    // The entries know their sizes already; only files lying loose in the cache folder are missing.
+    for (const auto& entry : overview.entries)
+        overview.usage.cacheBytes += entry.sizeBytes;
+
+    for (const auto& item : juce::RangedDirectoryIterator (store.cacheDirectory(), false, "*", juce::File::findFiles))
+        overview.usage.cacheBytes += item.getFileSize();
+
+    overview.usage.jobBytes = folderSizeBytes (store.jobsDirectory());
+    return overview;
 }
 
 juce::String formatBytes (juce::int64 bytes)
