@@ -5,6 +5,7 @@
 #include "rendering/StaticRenderer.h"
 
 #include <cmath>
+#include <utility>
 
 namespace snds::rendering
 {
@@ -91,6 +92,7 @@ VisualHost::~VisualHost()
 void VisualHost::setArtwork (const ArtworkInput& newArtwork)
 {
     artwork = newArtwork;
+    cpuFrameDue = true;
 
     if (renderer != nullptr)
         renderer->setArtwork (artwork);
@@ -98,18 +100,25 @@ void VisualHost::setArtwork (const ArtworkInput& newArtwork)
 
 void VisualHost::setEffects (const EffectParams& newEffects)
 {
+    const auto before = effectiveEffects();
     effects = newEffects;
-
-    if (renderer != nullptr)
-        renderer->setEffects (effectiveEffects());
+    deliverEffects (before);
 }
 
 void VisualHost::setStaticMode (bool shouldBeStatic)
 {
+    const auto before = effectiveEffects();
     staticMode = shouldBeStatic;
+    deliverEffects (before);
+}
+
+void VisualHost::deliverEffects (const EffectParams& before)
+{
+    const auto now = effectiveEffects();
+    cpuFrameDue = cpuFrameDue || now != before;
 
     if (renderer != nullptr)
-        renderer->setEffects (effectiveEffects());
+        renderer->setEffects (now);
 }
 
 RendererStatus VisualHost::status() const
@@ -339,7 +348,7 @@ void VisualHost::tick()
     {
         renderer->tick();
 
-        if (currentTier == RenderTier::cpu)
+        if (currentTier == RenderTier::cpu && std::exchange (cpuFrameDue, false))
             repaint(); // the only tier that is drawn frame by frame on this thread
     }
 
@@ -364,6 +373,7 @@ void VisualHost::setOccluded (bool shouldBeOccluded)
     {
         surfaceParked = false;
         surface->setBounds (getLocalBounds());
+        surface->repaint(); // asked for outright, not left to what JUCE does with a moved surface
     }
 
     repaint();

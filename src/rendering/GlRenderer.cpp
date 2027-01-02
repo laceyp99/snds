@@ -1,6 +1,7 @@
 #include "rendering/GlRenderer.h"
 
 #include "rendering/FramePacing.h"
+#include "rendering/FrameRequests.h"
 #include "rendering/GlCapability.h"
 
 #include <juce_opengl/juce_opengl.h>
@@ -8,6 +9,7 @@
 #include <array>
 #include <atomic>
 #include <mutex>
+#include <utility>
 
 namespace snds::rendering
 {
@@ -143,7 +145,7 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         // Without component painting JUCE's render thread never takes the message-manager lock, so
         // GL frames cannot stall message-thread timers (spike finding 3).
         context.setComponentPaintingEnabled (false);
-        context.setContinuousRepainting (true);
+        context.setContinuousRepainting (false); // frames are requested, see FrameRequests
         context.setOpenGLVersionRequired (juce::OpenGLContext::openGL3_2);
 
         // About 60 fps: the swap interval follows the display's refresh rate (applied once the
@@ -164,6 +166,7 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         }
 
         juce::ignoreUnused (attachMs);
+        requests.setDrawable (context.isAttached());
         return {};
     }
 
@@ -196,9 +199,15 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
             artwork = std::move (converted);
             ++artworkGeneration;
         }
+
+        requests.pictureChanged(); // after the lock: a frame that found it taken is followed by this one
     }
 
-    void setEffects (const EffectParams& effects) { storeEffects (effects); }
+    void setEffects (const EffectParams& effects)
+    {
+        storeEffects (effects);
+        requests.effectsChangedTo (effects);
+    }
 
     void tick()
     {
@@ -210,25 +219,30 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         if (! context.isAttached())
         {
             // The host was not showing at attach(): JUCE creates the context when it appears.
+            requests.contextGone();
+
             if (visible && renderClockMs() - attachedAtMs > watchdogMs)
                 fail (FallbackCause::contextCreationFailed, "the OpenGL context was never created");
             return;
         }
 
-        // No frames are wanted while the window is hidden or minimised: stop the render loop instead
-        // of letting it spin, and give the watchdog a fresh start when it comes back.
-        if (visible != repainting)
-        {
-            repainting = visible;
-            context.setContinuousRepainting (visible);
+        // No frames are wanted while the window is hidden or minimised; coming back asks for one.
+        requests.setDrawable (visible);
 
-            if (visible)
-                resumedAtMs = renderClockMs();
+        if (visible)
+        {
+            // Another window, position, size or scale: Windows keeps the old picture or loses it, and JUCE
+            // finds out about a new scale only from a 400 ms poll.
+            const auto* peer = host->getPeer();
+            const Place now { peer, host->getScreenBounds(), peer->getPlatformScaleFactor() };
+
+            if (std::exchange (place, now) != now)
+                requests.surfaceDisturbed();
         }
 
-        const auto reference = juce::jmax (lastFrameMs.load(), attachedAtMs, resumedAtMs);
+        requests.tick();
 
-        if (visible && renderClockMs() - reference > watchdogMs)
+        if (visible && requests.silentMs() > watchdogMs)
             fail (FallbackCause::watchdogTimeout,
                   "no OpenGL frame for " + juce::String (juce::roundToInt (watchdogMs))
                       + " ms (render thread stalled or context lost)");
@@ -245,10 +259,8 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
         const auto last = lastFrameMs.load();
         s.msSinceLastFrame = last >= 0.0 ? renderClockMs() - last : -1.0;
         s.maxFrameGapMs = maxFrameGapMs.load();
-        s.averageFrameMs = averageFrameMs.load();
-
-        const auto beat = heartbeatMs.load();
-        s.msSinceHeartbeat = beat >= 0.0 ? renderClockMs() - beat : -1.0;
+        s.averageFrameMs = requests.isChanging() ? averageFrameMs.load() : 0.0;
+        s.msSinceHeartbeat = requests.silentMs();
         s.glErrors = glErrors.load();
 
         const std::lock_guard lock (infoMutex);
@@ -401,23 +413,24 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     {
         using namespace juce::gl;
 
+        // Never faster than the floor, whatever asks for frames and even if the driver ignores the swap
+        // interval. Waiting comes first, so a lone frame is not delayed and the values drawn are the newest.
+        const auto spare = pacing::minFrameIntervalMs() - (renderClockMs() - previousStartMs);
+
+        if (spare >= 1.0)
+            juce::Thread::sleep (static_cast<int> (spare));
+
         const auto frameStart = renderClockMs();
-        heartbeatMs = frameStart;
+        previousStartMs = frameStart;
 
-        // However the frame ends (even early, on a failure), never run faster than the floor: a driver
-        // that ignores the swap interval must not turn the render thread into a busy loop.
-        const struct Pace
+        // However the frame ends (even early, on a failure), the request is answered: the thread is alive.
+        const struct Answer
         {
-            ~Pace()
-            {
-                const auto spare = pacing::minFrameIntervalMs() - (renderClockMs() - start);
+            ~Answer() { owner.endFrame (frame); }
 
-                if (spare >= 1.0)
-                    juce::Thread::sleep (static_cast<int> (spare));
-            }
-
-            double start;
-        } pace { frameStart };
+            FrameRequests& owner;
+            FrameRequests::Frame frame;
+        } answer { requests, requests.beginFrame() };
 
         glClearColor (surround.getFloatRed(), surround.getFloatGreen(), surround.getFloatBlue(), 1.0f);
         glClear (GL_COLOR_BUFFER_BIT);
@@ -495,7 +508,10 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
             }
         }
 
-        if (const auto previous = lastFrameMs.load(); previous >= 0.0)
+        // The frame rate is that of a moving picture: heartbeats would make a still one look like a stall.
+        const auto wasMoving = std::exchange (previousWasChange, answer.frame.forChange);
+
+        if (const auto previous = lastFrameMs.load(); wasMoving && previousWasChange)
         {
             const auto gap = now - previous;
             maxFrameGapMs = juce::jmax (maxFrameGapMs.load(), gap);
@@ -645,16 +661,24 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     // Message thread.
     juce::Component* host = nullptr;
     bool wasAttachRequested = false;
-    bool repainting = true;
-    double resumedAtMs = 0.0;
     double attachedAtMs = 0.0;
     FailureCallback onFailure;
+
+    struct Place // where the surface was at the last health tick
+    {
+        const juce::ComponentPeer* peer = nullptr;
+        juce::Rectangle<int> bounds;
+        double scale = 0.0;
+
+        bool operator== (const Place&) const = default;
+    };
+
+    Place place;
 
     // Shared.
     std::atomic<bool> ready { false };
     std::atomic<bool> failurePosted { false };
     std::atomic<std::int64_t> frames { 0 };
-    std::atomic<double> heartbeatMs { -1.0 };
     std::atomic<double> averageFrameMs { 0.0 };
     std::atomic<int> swapInterval { 1 };
     std::atomic<double> firstFrameMs { -1.0 };
@@ -686,6 +710,10 @@ struct GlRenderer::Impl final : public std::enable_shared_from_this<Impl>, priva
     juce::Colour surround = juce::Colours::black;
     int maxTextureSize = 0;
     bool hangDone = false;
+    double previousStartMs = -1.0e12;
+    bool previousWasChange = false;
+
+    FrameRequests requests { [this] { context.triggerRepaint(); } };
 };
 
 //==============================================================================

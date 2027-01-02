@@ -121,6 +121,7 @@ snds_target_sources(snds_core
     src/rendering/CpuRenderer.cpp
     src/rendering/CpuRenderer.h
     src/rendering/FramePacing.h
+    src/rendering/FrameRequests.h
     src/rendering/GlCapability.cpp
     src/rendering/GlCapability.h
     src/rendering/GlRenderer.cpp
