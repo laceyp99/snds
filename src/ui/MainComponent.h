@@ -11,6 +11,7 @@
 #include "app/PlaybackController.h"
 #include "app/Readiness.h"
 #include "app/Settings.h"
+#include "app/SongPreview.h"
 #include "app/SongSession.h"
 #include "app/WorkerLocation.h"
 #include "ui/AudioSettingsDialog.h"
@@ -96,6 +97,7 @@ private:
     void updateCacheLock();
     void removeFromCache (std::optional<juce::String> key); // nullopt: clear everything
     void verifyCachedSong (const juce::String& key);
+    void carryOnListening();
     void recordRecent (const OpenSong& song);
     void openLibraryItem (const LibraryItem& item);
     void locateLibraryItem (const LibraryItem& item);
@@ -148,6 +150,8 @@ private:
     std::unique_ptr<OriginalLocations> originals;
     std::unique_ptr<SongSession> session;
     std::unique_ptr<PlaybackController> playback;
+    std::unique_ptr<SongPreview> preview;    // "Listen" while a song is prepared; only with audio
+    std::optional<double> listenedToSeconds; // where the song being opened was playing in the preview
     std::unique_ptr<AsyncTask<QuarantineReport>> quarantineTask;
     std::unique_ptr<AbandonableTask<std::vector<LibraryItem>>> libraryTask; // can wait on a dead network share
     bool libraryReloadPending = false;

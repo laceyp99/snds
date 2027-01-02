@@ -55,12 +55,16 @@ public:
     void setOpenAllowed (bool allowed);
     void setForceCpu (bool forceCpu);
 
+    /** The Listen button, shown while a song is prepared. `note` is a line about it, if any. */
+    void setListenAllowed (bool allowed);
+    void setListening (bool isListening, const juce::String& note);
+
     /** The height this panel needs for what it shows now: the header row, the status or failure, and (unless
         the artwork question or failure details are open) the recent list with room for at least five rows. */
     int getPreferredHeight() const;
     std::function<void()> onPreferredHeightChanged;
 
-    std::function<void()> onImport, onCancel, onPlay;
+    std::function<void()> onImport, onCancel, onPlay, onListen;
 
     /** A recovery action of a failure report was pressed (retry, choose another file, ...). */
     std::function<void (RecoveryKind)> onRecovery;
@@ -83,6 +87,7 @@ private:
     SessionStatus status;
     bool importAllowed = false;
     bool openAllowed = true;
+    juce::String listenNote;
     double busySinceMs = 0.0; // when the current operation began, for the elapsed time
     double progressValue = -1.0;
     int lastPreferredHeight = 0;
@@ -90,6 +95,7 @@ private:
     juce::TextButton importButton { "Import song..." }, cancelButton { "Cancel" }, openButton { "Open" },
         locateButton { "Locate..." }, removeButton { "Remove" };
     juce::TextButton playButton { "Play" }; // shown over Cancel once a song was just prepared
+    juce::TextButton listenButton { "Listen" };
     juce::ToggleButton forceCpuToggle { "Use the CPU only" };
     juce::Label headline, detail, guidance, stageLabel, libraryLabel;
     juce::ProgressBar progressBar { progressValue };

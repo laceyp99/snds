@@ -153,6 +153,25 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 - **Audio settings**: the header button opens `AudioSettingsComponent` (JUCE's selector, output
   only). It is closed, and the engine unloaded, before `AudioService` is destroyed.
 
+## Listening while a song is prepared (`app/SongPreview`)
+
+The import area's **Listen** button plays the song's own file during `SessionState::preparing`. Separation is
+not touched and takes as long as before.
+
+- `SongPreview` has its own `PlaybackEngine`, added to the `AudioDeviceManager` as a second callback only
+  while it plays. The song is that engine's Original, chosen from the start over silent stems, so it sounds
+  as the Original does in the player. The open song's engine, mix and playhead are not used.
+- **One song at a time.** Starting pauses the open song and waits until it is silent. The preview's callback
+  reads the open song's `playing` flag and fades out in the block where that song starts.
+- **The file may be on storage that stalls.** An `AbandonableTask` opens it. After that the engine's rules for
+  an Original that is heard apply: it is waited for in silence and plays on from the same frame, and
+  unloading waits at most 50 ms for a read that hangs. A wait of over a second shows a note. The file is read
+  128 KB at a time, because JUCE's 5.6 KB per WAV read cannot keep up at 50 ms per read. A failed read ends
+  listening with a message.
+- **Hand-over.** When the prepared song opens, `MainComponent` notes the position, stops the preview, and
+  seeks and plays the new song once its stems are loaded. If they fail to load or the device is gone, it
+  stays paused.
+
 ## Audio threading contract
 
 **Who runs what**
