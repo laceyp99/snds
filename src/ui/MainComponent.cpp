@@ -4,7 +4,6 @@
 #include "app/DiagnosticsExport.h"
 #include "app/Logging.h"
 #include "app/WindowAttention.h"
-#include "ui/RecentList.h"
 #include "ui/SongCard.h"
 #include "ui/Theme.h"
 
@@ -253,6 +252,9 @@ MainComponent::MainComponent (WorkerLocation location,
         importPanel.onRemoveItem = [this] (const LibraryItem& item) { removeLibraryItem (item); };
         songPanel.onLocateOriginal = [this] { chooseOriginalFile(); };
 
+        library = std::make_unique<RecentLibrary> (
+            *paths, [this] (std::vector<LibraryItem> items) { importPanel.setLibrary (std::move (items)); });
+
         startQuarantine();
         refreshLibrary();
     }
@@ -290,7 +292,7 @@ MainComponent::~MainComponent()
     session.reset();
     playback.reset(); // unloads the engine, so no stream still has the song files open
     quarantineTask.reset();
-    libraryTask.reset();
+    library.reset();
     cacheTask.reset();
     removalTask.reset();
     diagnosticsTask.reset();
@@ -316,16 +318,9 @@ void MainComponent::startQuarantine()
 
 void MainComponent::refreshLibrary()
 {
-    if (cache == nullptr)
+    if (library == nullptr)
         return;
 
-    if (libraryTask != nullptr)
-    {
-        libraryReloadPending = true;
-        return;
-    }
-
-    // The original locations are read here (message thread); the disk work happens in the task.
     auto recents = settings != nullptr ? settings->getRecentSongs() : std::vector<RecentSong>();
     std::vector<juce::File> originalPaths;
 
@@ -335,20 +330,7 @@ void MainComponent::refreshLibrary()
         originalPaths.push_back (known ? *known : juce::File (song.sourcePath));
     }
 
-    // The task may outlive this window (an original can be on a share that no longer answers), so it
-    // reads the cache through its own store.
-    libraryTask = std::make_unique<AbandonableTask<std::vector<LibraryItem>>> (
-        messageThreadDispatcher(),
-        [dataPaths = *paths, recents = std::move (recents), originalPaths = std::move (originalPaths)]
-        { return buildRecentItems (recents, originalPaths, CacheStore (dataPaths).listPlayableEntries()); },
-        [this] (std::vector<LibraryItem> items)
-        {
-            libraryTask.reset();
-            importPanel.setLibrary (std::move (items));
-
-            if (std::exchange (libraryReloadPending, false))
-                refreshLibrary();
-        });
+    library->refresh (std::move (recents), std::move (originalPaths));
 }
 
 void MainComponent::updateActionsAllowed()

@@ -1,5 +1,6 @@
 #include "ui/SongCard.h"
 
+#include "app/DiskLimit.h"
 #include "ui/SongPanel.h"
 #include "ui/TempoFxSection.h"
 #include "ui/Theme.h"
@@ -12,6 +13,9 @@ constexpr int cardWidth = 380;
 constexpr int nameWidth = 84;
 constexpr int rowGap = 9;
 constexpr int linkHeight = 18;
+constexpr int checkGraceMs = 20; // about a frame: a normal disk answers before the card shows
+constexpr int maxChecks = 4;     // at once per disk, however often a card is opened while a server hangs
+constexpr int retryMs = 250;     // while its disk has that many checks waiting already
 
 juce::Font nameFont()
 {
@@ -30,9 +34,12 @@ juce::String sampleRateText (int rate)
 }
 } // namespace
 
-SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
+SongCard::SongCard (const OpenSong& song,
+                    const juce::String& visualsDetail,
+                    std::function<bool (const juce::File&)> existsToUse)
     : original (song.originalFile),
-      originalAvailable (song.originalAvailable)
+      originalAvailable (song.originalAvailable),
+      exists (std::move (existsToUse))
 {
     const auto& metadata = song.song();
     const auto dot = juce::String::fromUTF8 (" \xc2\xb7 ");
@@ -66,7 +73,7 @@ SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
     if (originalAvailable)
     {
         action.setButtonText ("Show in folder");
-        action.setEnabled (original.existsAsFile());
+        checkOriginal();
         action.onClick = [this] { original.revealToUser(); };
     }
     else
@@ -115,6 +122,24 @@ SongCard::SongCard (const OpenSong& song, const juce::String& visualsDetail)
     }
 
     setSize (cardWidth, y - rowGap + 4);
+}
+
+void SongCard::checkOriginal()
+{
+    // Checks of closed cards run on until their disk gives up, and keep their place until then.
+    static const DiskLimit limit (maxChecks);
+    const auto place = limit.enter (original);
+    action.setEnabled (false);
+
+    if (place == nullptr)
+        return startTimer (retryMs);
+
+    stopTimer();
+    originalCheck = std::make_unique<AbandonableTask<bool>> (
+        messageThreadDispatcher(),
+        [exists = exists, file = original, place] { return exists (file); },
+        [this] (bool found) { action.setEnabled (found); });
+    action.setEnabled (originalCheck->waitBriefly (checkGraceMs).value_or (false));
 }
 
 void SongCard::paint (juce::Graphics& g)

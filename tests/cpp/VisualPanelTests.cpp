@@ -1,5 +1,7 @@
 #include <juce_gui_basics/juce_gui_basics.h>
 
+#include "FakeAudioDevice.h"
+#include "TestHelpers.h"
 #include "app/MixService.h"
 #include "rendering/VisualStatus.h"
 #include "ui/FullscreenVisuals.h"
@@ -14,6 +16,7 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
 #include <cmath>
 #include <memory>
 #include <numbers>
@@ -237,6 +240,45 @@ private:
             expectEquals (valueOf (card, "ORIGINAL"), song.originalFile.getFullPathName());
             expectEquals (card.actionButton().getButtonText(), juce::String ("Show in folder"));
             expect (! card.actionButton().isEnabled(), "nothing to show when the file is not there");
+        }
+
+        {
+            // The share went away after the song opened: the card opens at once and the link waits for the answer.
+            const test::ScopedTempDirectory temp;
+            song.originalFile = temp.child ("song.wav");
+            song.originalFile.replaceWithText ("x");
+            test::HeldLookup held;
+            const auto exists = [lookup = held.function()] (const juce::File& file)
+            { return lookup (file).has_value(); };
+            SongCard card (song, {}, exists);
+            expect (! card.actionButton().isEnabled());
+            {
+                const SongCard closedWhileWaiting (song, {}, exists);
+            }
+
+            // Opened again and again meanwhile: only a few threads wait.
+            const auto asked = std::make_shared<std::atomic<int>> (0);
+
+            for (int i = 0; i < 10; ++i)
+                const SongCard again (song,
+                                      {},
+                                      [exists, asked] (const juce::File& file)
+                                      {
+                                          ++*asked;
+                                          return exists (file);
+                                      });
+
+            expect (*asked <= 2, "four at once, and two were waiting already");
+            SongCard fifth (song, {}, exists);
+            song.originalFile = juce::File ("\\\\healthy\\music\\song.wav");
+            SongCard healthy (song, {}, [] (const juce::File&) { return true; });
+            expect (test::MessageLoop::pumpUntil ([&] { return healthy.actionButton().isEnabled(); }),
+                    "another disk is not held up");
+            expect (! fifth.actionButton().isEnabled());
+            held.release();
+            expect (test::MessageLoop::pumpUntil (
+                        [&] { return card.actionButton().isEnabled() && fifth.actionButton().isEnabled(); }),
+                    "both recover while they are open");
         }
 
         song.originalAvailable = false;

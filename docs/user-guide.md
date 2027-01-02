@@ -192,8 +192,9 @@ The Recent songs list holds up to 20 songs, newest first. Select a row, then pre
 Enter). A song whose stems are in the cache opens from it, even if the original moved; its row
 adds "original not found". A song that is not in the cache says "Not prepared on this computer.
 Opening prepares it.", or "Not prepared and the original is missing. Locate it or remove." when
-the file is gone too. **Locate...** finds the original, and **Remove** forgets the row without
-touching the cache.
+the file is gone too. "Looking for the original..." means the disk or network share it was on has
+not answered yet; the other songs can be used meanwhile. **Locate...** finds the original, and
+**Remove** forgets the row without touching the cache.
 
 ## The song cache
 

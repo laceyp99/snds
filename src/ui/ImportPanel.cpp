@@ -3,6 +3,7 @@
 
 #include "app/ProgressText.h"
 
+#include <algorithm>
 #include <cmath>
 #include <utility>
 
@@ -40,9 +41,21 @@ public:
         g.setColour (text);
         g.setFont (juce::FontOptions (15.0f, juce::Font::bold));
         g.drawText (item.title, 8, 0, width / 2, height, juce::Justification::centredLeft, true);
-        g.setColour (item.state == LibraryItem::State::ready ? text.withAlpha (0.65f) : theme::warning);
+        const auto needsAttention =
+            item.state != LibraryItem::State::ready && item.state != LibraryItem::State::checking;
+        g.setColour (needsAttention ? theme::warning : text.withAlpha (0.65f));
         g.setFont (juce::FontOptions (13.0f));
         g.drawText (item.subtitle, width / 2, 0, width / 2 - 8, height, juce::Justification::centredRight, true);
+    }
+
+    /** What a screen reader says: the text of the row. */
+    juce::String getNameForRow (int row) override
+    {
+        if (row < 0 || row >= getNumRows())
+            return {};
+
+        const auto& item = items[static_cast<size_t> (row)];
+        return item.title + ", " + item.subtitle;
     }
 
     void listBoxItemDoubleClicked (int row, const juce::MouseEvent&) override { open (row); }
@@ -174,6 +187,27 @@ void ImportPanel::setForceCpu (bool forceCpu)
 
 void ImportPanel::setLibrary (std::vector<LibraryItem> items)
 {
+    auto& current = libraryModel->items;
+
+    if (std::equal (items.begin(),
+                    items.end(),
+                    current.begin(),
+                    current.end(),
+                    [] (const LibraryItem& a, const LibraryItem& b) { return a.key == b.key; }))
+    {
+        const auto before = std::exchange (current, std::move (items));
+
+        // A screen reader on a row whose text changed is told. (getComponentForRowNumber knows only custom rows.)
+        for (auto* row : library.getViewport()->getViewedComponent()->getChildren())
+            if (const auto i = static_cast<size_t> (library.getRowNumberOfComponent (row)); i < current.size())
+                if (current[i].title != before[i].title || current[i].subtitle != before[i].subtitle)
+                    if (auto* handler = row->getAccessibilityHandler())
+                        handler->notifyAccessibilityEvent (juce::AccessibilityEvent::titleChanged);
+
+        library.repaint();
+        return refreshControls();
+    }
+
     const auto* before = libraryModel->selected();
     const auto selectedKey = before != nullptr ? before->key : juce::String();
     libraryModel->items = std::move (items);

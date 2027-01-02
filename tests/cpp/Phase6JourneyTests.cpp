@@ -286,8 +286,9 @@ private:
             expectEquals (static_cast<int> (rig.cache.listEntries().size()), static_cast<int> (before));
             expect (rig.queue.pumpUntil ([&] { return rig.session->openSong()->originalAvailable; }, 60000));
 
-            const auto rows = buildRecentItems (
-                { { key, "reopen.wav", original.getFullPathName() } }, { original }, rig.cache.listPlayableEntries());
+            const auto rows = buildRecentItems ({ { key, "reopen.wav", original.getFullPathName() } },
+                                                { { original, true } },
+                                                rig.cache.listPlayableEntries());
             expect (rows.size() == 1 && rows[0].state == LibraryItem::State::ready);
         }
 
@@ -300,8 +301,9 @@ private:
             expect (rig.queue.pumpUntil (
                 [&] { return rig.session->openSong() && rig.session->openSong()->originalMissing(); }, 60000));
 
-            const auto rows = buildRecentItems (
-                { { key, "reopen.wav", original.getFullPathName() } }, { original }, rig.cache.listPlayableEntries());
+            const auto rows = buildRecentItems ({ { key, "reopen.wav", original.getFullPathName() } },
+                                                { { original, false } },
+                                                rig.cache.listPlayableEntries());
             expect (rows.size() == 1 && rows[0].state == LibraryItem::State::originalMoved && rows[0].opensFromCache(),
                     "the recent list opens it from the cache and offers Locate");
 
