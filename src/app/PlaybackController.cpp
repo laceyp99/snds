@@ -586,6 +586,7 @@ PlaybackView PlaybackController::view() const
         return v;
 
     v.originalSelected = engine.isOriginalSelected();
+    v.stemsStandIn = engine.isStemMixStandingIn();
     v.buffering = engine.isBuffering();
     v.underruns = engine.getUnderrunCount();
     v.durationSeconds = engine.getDurationSeconds();

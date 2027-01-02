@@ -52,7 +52,8 @@ struct PlaybackView
 
     bool looping = false;
     bool originalSelected = false;
-    bool buffering = false; // waiting for read-ahead after a start, seek or underrun
+    bool stemsStandIn = false; // the original is selected but still loading or behind: the stems sound
+    bool buffering = false;    // waiting for read-ahead after a start, seek or underrun
     int underruns = 0;
 
     double positionSeconds = 0.0;
@@ -60,6 +61,7 @@ struct PlaybackView
     double fraction = 0.0; // position / duration, 0..1
 
     bool hasSong() const noexcept { return state != PlaybackState::unloaded && state != PlaybackState::failed; }
+    bool playsOriginal() const noexcept { return originalSelected && ! stemsStandIn; }
     bool deviceUsable() const noexcept { return device.isUsable(); }
     bool canPlay() const noexcept
     {

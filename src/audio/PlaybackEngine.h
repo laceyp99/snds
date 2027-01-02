@@ -50,6 +50,9 @@ struct PlaybackConfig
     stream, the block's remainder is silent, the underrun is counted, and the engine waits for
     safe read-ahead before continuing. Streams therefore stay frame-aligned; the audio is
     delayed by the silence, never skewed.
+
+    The original takes part in that only while it is heard. When it cannot keep up during the stem mix
+    it drops out of the lockstep, nothing waits for it, and it rejoins at the playhead when it can.
 */
 class PlaybackEngine
 {
@@ -92,8 +95,11 @@ public:
     bool isLooping() const noexcept { return looping.load (std::memory_order_acquire); }
 
     /** Low-level: what play() and pause() set. */
-    void setPlaying (bool shouldPlay) noexcept { playing.store (shouldPlay, std::memory_order_release); }
-    bool isPlaying() const noexcept { return playing.load (std::memory_order_acquire); }
+    void setPlaying (bool shouldPlay) noexcept
+    {
+        changeTransport ([=] (Transport& t) { t.playing = shouldPlay; });
+    }
+    bool isPlaying() const noexcept { return transport.load (std::memory_order_acquire).playing; }
 
     //==============================================================================
     // Original / Stem Mix A/B. The two are mutually exclusive: the output is the stem mix, the
@@ -109,9 +115,14 @@ public:
         an original already, or the sample rates differ. */
     bool attachOriginal (std::unique_ptr<FrameSource> source);
 
-    /** Returns false (and stays on the stem mix) if there is no original. */
+    /** Returns false (and stays on the stem mix) if there is no original. If the original has fallen
+        behind, the stem mix plays on until it has caught up, also through seeks and pauses made meanwhile. */
     bool setOriginalSelected (bool shouldPlayOriginal);
     bool isOriginalSelected() const noexcept { return originalSelected.load (std::memory_order_acquire); }
+
+    /** True while the original is chosen but the stem mix sounds, because the original is still loading or has
+        fallen behind. */
+    bool isStemMixStandingIn() const noexcept { return transport.load (std::memory_order_acquire).stemsStandIn; }
 
     /** The output device stopped or went away (any thread except the audio callback). Pauses the
         transport at its position without a fade, so nothing waits for a callback that will not
@@ -132,7 +143,10 @@ public:
     // Status, readable from any thread.
 
     /** The transport clock: source frames, clamped to [0, length]. */
-    std::int64_t getPositionFrames() const noexcept { return positionFrames.load (std::memory_order_acquire); }
+    std::int64_t getPositionFrames() const noexcept
+    {
+        return static_cast<std::int64_t> (transport.load (std::memory_order_acquire).position);
+    }
     std::int64_t getLengthFrames() const noexcept { return lengthFrames.load (std::memory_order_acquire); }
     int getSourceSampleRate() const noexcept { return sourceRate.load (std::memory_order_acquire); }
     double getPositionSeconds() const noexcept
@@ -148,8 +162,8 @@ public:
     double getDeviceSampleRate() const noexcept { return deviceRate; }
 
     /** True while the engine waits for read-ahead before (re)starting. */
-    bool isBuffering() const noexcept { return buffering.load (std::memory_order_acquire); }
-    bool hasReachedEnd() const noexcept { return reachedEnd.load (std::memory_order_acquire); }
+    bool isBuffering() const noexcept { return transport.load (std::memory_order_acquire).buffering; }
+    bool hasReachedEnd() const noexcept { return transport.load (std::memory_order_acquire).atEnd; }
     int getUnderrunCount() const noexcept { return underruns.load (std::memory_order_relaxed); }
     int getReadFailureCount() const noexcept;
 
@@ -157,14 +171,45 @@ public:
     std::size_t getReservedBytes() const noexcept { return reservedBytes.load (std::memory_order_relaxed); }
 
     /** For offline rendering only (no device callback may be running): waits until the
-        streams hold enough read-ahead for `process()` of `deviceFrames` not to underrun. */
-    bool waitForReadAhead (int deviceFrames, int timeoutMs);
+        streams hold enough read-ahead for `process()` of `deviceFrames` not to underrun. Stem Mix
+        needs only the stems for that (`includingOriginal` false). */
+    bool waitForReadAhead (int deviceFrames, int timeoutMs, bool includingOriginal = true);
 
 private:
     struct Session;
 
-    void publishStatus (const Session& session) noexcept;
+    /** What the control thread and the audio thread both change, in one word. The audio thread publishes a
+        callback's outcome only if the control thread changed nothing since that callback began: a Play or
+        a seek always stands, and the next callback publishes what came of it. */
+    struct Transport
+    {
+        std::uint64_t position : 40 = 0; // source frames
+        std::uint64_t playing : 1 = 0;
+        std::uint64_t buffering : 1 = 0;
+        std::uint64_t atEnd : 1 = 0;
+        std::uint64_t stemsStandIn : 1 = 0; // the original was chosen, but the stem mix sounds
+        std::uint64_t changes : 20 = 0;     // counts the control thread's changes (wraps)
+    };
+
+    template <typename Change>
+    void changeTransport (Change&& change) noexcept
+    {
+        auto current = transport.load (std::memory_order_relaxed);
+
+        for (;;)
+        {
+            auto next = current;
+            change (next);
+            ++next.changes;
+
+            if (transport.compare_exchange_weak (current, next, std::memory_order_release, std::memory_order_relaxed))
+                return;
+        }
+    }
+
+    void publishStatus (const Session& session, Transport before, bool wasPlaying) noexcept;
     void requestSeek (std::int64_t frame);
+    static void retire (std::unique_ptr<Session> session);
 
     const PlaybackConfig config;
     std::function<std::unique_ptr<StemMixStage>()> mixStageFactory;
@@ -176,15 +221,12 @@ private:
     std::unique_ptr<Session> session;
     std::array<std::vector<float>, 2> monoScratch;
 
+    std::atomic<Transport> transport { Transport {} };
     std::atomic<bool> loaded { false };
-    std::atomic<bool> playing { false };
     std::atomic<bool> looping { false };
     std::atomic<bool> audible { false };
     std::atomic<bool> originalPresent { false };
     std::atomic<bool> originalSelected { false };
-    std::atomic<bool> buffering { false };
-    std::atomic<bool> reachedEnd { false };
-    std::atomic<std::int64_t> positionFrames { 0 };
     std::atomic<std::int64_t> lengthFrames { 0 };
     std::atomic<int> sourceRate { 0 };
     std::atomic<int> underruns { 0 };

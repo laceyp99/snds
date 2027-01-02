@@ -174,9 +174,10 @@ block is silence and the callback moves on.
 
 | From -> to | Mechanism |
 |---|---|
-| message -> audio | atomics: `playing`, `looping`, `originalWanted`, `pendingSeek`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame, CAS-published); the mix `ParameterStore` snapshot (seqlock read) |
+| message -> audio | atomics: `looping`, `originalWanted`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame), requested by the message thread (and by the audio thread, to start over after a Play that came just as the song ended) and published to the streams by either thread, where a later request always wins; the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
-| audio -> message/UI/visuals | atomics only: position, `buffering`, `audible`, `reachedEnd`, underrun count, `MeterStore` |
+| audio -> message/UI/visuals | atomics only: `audible`, underrun count, `MeterStore` |
+| message <-> audio (transport state) | one atomic word: playing, position, buffering, at the end, stems standing in for the original. The message thread always gets its change in; the audio thread publishes a callback's outcome only if nothing was changed since that callback began, so a Play or seek is never overwritten by an older state |
 | message -> audio (original attached) | one atomic pointer, set at most once per loaded song and valid until the song is unloaded |
 | message <-> audio (song swap) | `sessionLock`: the control side holds it for a pointer swap, `prepare` and `deviceStopped`; the audio side only try-locks |
 
@@ -184,13 +185,40 @@ block is silence and the callback moves on.
 (the source frame time of the next device frame, read from the resampler). A seek is one new
 generation in the shared `SeekTarget`: it reaches every stream or none. While playing, the audio
 thread fades out (10 ms), publishes the seek itself, and every stream refills; playback resumes
-only when all streams hold safe read-ahead (250 ms). Each chunk is read from all streams or from
+only when all streams hold safe read-ahead (250 ms). While nothing sounds, the message thread publishes it;
+a callback says that it may sound before it looks for a seek, so the two never both leave it to the other and
+the streams never jump under a callback that is already playing. Each chunk is read from all streams or from
 none, so an underrun is silence plus a re-buffer, never skew.
 
-An original attached mid-song starts its stream at the playhead. The audio thread drops what the stems
-have played meanwhile, and the original joins the lockstep above once it is level with them and holds
-safe read-ahead. Until it has joined, the stem mix does not wait for it: choosing Original while playing
-crossfades when it joins, and a start on Original waits for it.
+**The original never holds up the stem mix.** It is in the lockstep above only while it keeps up. When
+it cannot supply a chunk, or safe read-ahead at a start or seek, and it is not heard (Stem Mix is chosen
+and any crossfade is over), it leaves the lockstep and the stems play on. It rejoins, sample-aligned, once
+it holds safe read-ahead from the stems' frame on (into the next lap, if the song loops). An original attached
+mid-song joins the same way.
+Meanwhile the audio thread keeps moving the stream's consumed counter with the stems, and the prefetch
+thread carries on from there, so the frames missed during a long stall are never read. Choosing Original
+while it is behind keeps the stem mix playing and crossfades when it rejoins. Until then the engine reports
+`isStemMixStandingIn()` and the player says "Original still loading. Playing the stems."; from storage slower
+than playback that can last. Stems that stand in go on doing so through a seek, pause and play, or a change of
+device, unless the original is back when the sound starts again: then the start is on it, and what the converter
+still holds of the stems (a few milliseconds) passes in silence. Otherwise a start or seek on Original waits for it, so an original that keeps up is never preceded by a
+flash of the stems, and an original that stalls while it is heard is an underrun like any other.
+
+Failed reads are kept apart from silence. The stream marks where the last read that failed ends, and an
+original that is not heard stays out until the stems are past that point. So stems that stand in play on while
+storage gives errors, and one unreadable spot keeps the original out only until it is past. An original that is
+heard is silent where it could not be read and goes on, so a bad spot cannot stop the song. JUCE's readers
+report success for missing data, so the original is opened through a `CheckedInputStream` that notices short
+reads. After a failed read the file is opened again. Retries are paced by playback: one per chunk that was
+played (about ten a second), and none while paused once the ring is full. JUCE's MP3 decoder does not find a
+frame after a gap: if a spot in an MP3 stays unreadable, what follows counts as failed too. Before the spot
+it plays as ever. A new MP3 reader also has to walk to the playhead, about a second per ten minutes of song.
+
+The original's prefetch thread does not look for work by itself: the stems' thread, whose streams empty in
+step, wakes it on finding some. So an original adds hardly any wake-ups while nothing needs reading.
+
+Unloading a song closes the stem files at once. If a read of the original hangs, its stream and thread are left
+to end by themselves instead of blocking the message thread.
 
 **Obligations for what plugs in.**
 - The stem mix stage (`StemMixStage`, `dsp::MixProcessor`) obeys the callback rules: allocate in
