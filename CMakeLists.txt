@@ -142,6 +142,8 @@ snds_target_sources(snds_core
     src/rendering/VisualStatus.h
     src/ui/ArtworkConfirmationPanel.cpp
     src/ui/ArtworkConfirmationPanel.h
+    src/ui/ArtworkLoader.cpp
+    src/ui/ArtworkLoader.h
     src/ui/AudioSettingsDialog.cpp
     src/ui/AudioSettingsDialog.h
     src/ui/FullscreenVisuals.cpp
@@ -231,6 +233,7 @@ juce_add_console_app(snds_tests
 snds_target_sources(snds_tests
     tests/cpp/AppTests.cpp
     tests/cpp/AudioCallbackAuditTests.cpp
+    tests/cpp/ArtworkLoaderTests.cpp
     tests/cpp/ArtworkTests.cpp
     tests/cpp/CacheStoreTests.cpp
     tests/cpp/DataPathsTests.cpp

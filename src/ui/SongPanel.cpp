@@ -1,6 +1,5 @@
 #include "ui/SongPanel.h"
 
-#include "model/Artwork.h"
 #include "rendering/VisualStatus.h"
 #include "ui/Theme.h"
 
@@ -111,21 +110,15 @@ void SongPanel::setOriginalUnavailable (const juce::String& reason)
 void SongPanel::setSong (const std::optional<OpenSong>& newSong)
 {
     song = newSong;
-    artwork = {};
+    const auto source = song ? std::optional<ArtworkSource> (*song) : std::nullopt;
 
-    if (song)
+    // The open song is set again when its tempo changes or its original is located: same picture.
+    if (source != artworkSource || ! song)
     {
-        const auto file = song->artworkFile();
-
-        if (file.existsAsFile())
-            artwork = juce::ImageFileFormat::loadFrom (file);
-
-        if (! artwork.isValid())
-            artwork = makeFallbackArtwork (song->song().source.fileName, artworkSize * 2);
+        artworkSource = source;
+        loadArtwork();
     }
 
-    refreshTheme();
-    pushArtwork();
     visuals.reset(); // a new song starts from the plain artwork
 
     visualHost.setVisible (song.has_value() || visualHost.isStarted());
@@ -157,11 +150,60 @@ void SongPanel::setCoveredArea (juce::Rectangle<int> area)
         visualHost.setOccluded (! isHostFullyInView() || visualHost.getBounds().intersects (coveredArea));
 }
 
+SongPanel::ArtworkSource::ArtworkSource (const OpenSong& openSong)
+    : file (openSong.artworkFile()),
+      modified (file.getLastModificationTime()),
+      size (file.getSize()),
+      seed (openSong.song().source.fileName)
+{
+}
+
+void SongPanel::loadArtwork()
+{
+    artwork = {};
+    artworkLoader.cancel();
+
+    if (song && artworkSource->file.existsAsFile())
+    {
+        artworkLoader.load ([decode = decodeArtwork, file = artworkSource->file] { return decode (file); },
+                            [this] (const juce::Image& image) { showArtwork (image); });
+
+        if (! artworkLoader.isLoading())
+            return; // decoded and shown already
+    }
+    else if (song)
+    {
+        showArtwork ({});
+        return;
+    }
+    else
+    {
+        refreshTheme();
+    }
+
+    pushArtwork(); // while a picture loads, the colours stay: they change once, together with it
+}
+
+void SongPanel::showArtwork (const juce::Image& image)
+{
+    artwork = image.isValid() ? image : makeFallbackArtwork (artworkSource->seed, artworkSize * 2);
+    refreshTheme();
+    pushArtwork();
+}
+
 void SongPanel::pushArtwork()
 {
     rendering::ArtworkInput input;
     input.image = artwork;
-    input.palette = rendering::derivePalette (artwork);
+
+    if (song && ! artwork.isValid())
+    {
+        // Still loading. A plain picture, not none: without one the GPU tier keeps the last song's.
+        input.image = juce::Image (juce::Image::RGB, 1, 1, false);
+        input.image.setPixelAt (0, 0, theme::coneCentre);
+    }
+
+    input.palette = rendering::derivePalette (input.image);
     input.circular = fullscreen == nullptr; // the dust cap; fullscreen shows the whole picture
     input.surround = theme::coneCentre;
     visualHost.setArtwork (input);
@@ -177,10 +219,10 @@ void SongPanel::refreshTheme()
 {
     const auto panel = basePanelColour();
     const auto text = findColour (juce::Label::textColourId);
-    theme = song.has_value() ? rendering::makeThemePalette (artwork, panel, text)
-                             : rendering::defaultThemePalette (panel, text);
+    theme = artwork.isValid() ? rendering::makeThemePalette (artwork, panel, text)
+                              : rendering::defaultThemePalette (panel, text);
 
-    if (song.has_value() && ! theme.fromArtwork)
+    if (artwork.isValid() && ! theme.fromArtwork)
         juce::Logger::writeToLog ("visuals: using the default colours because " + theme.reason);
 
     applyTheme();

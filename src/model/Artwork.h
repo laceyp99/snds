@@ -17,6 +17,18 @@ struct ImageData
 /** "png", "jpg", "gif", or an empty string, from the first bytes of an image. */
 juce::String sniffImageExtension (const void* data, size_t size);
 
+/** The number of pixels a PNG, JPEG or GIF says it has, read from its header without decoding it; 0 if
+    the header does not say. */
+juce::int64 declaredPixelCount (const void* data, size_t size);
+
+/** The most pixels a picture may have (10000 x 10000). Decoding that takes about 700 MB for a moment, and
+    the decoders reserve whatever the header asks for: a file of a few bytes can ask for 17 GB, and they
+    crash when they do not get it. */
+inline constexpr juce::int64 maxArtworkPixels = 100'000'000;
+
+/** Decodes a picture. Invalid if it is damaged or has more than maxArtworkPixels. */
+juce::Image decodeArtwork (const void* data, size_t size);
+
 /** Finds the best cover picture in an ID3v2.2, 2.3, or 2.4 tag at the start of `data`: the front
     cover if there is one, else the first picture. Handles the unsynchronisation flag, an
     extended header, v2.4 data-length indicators and non-syncsafe sizes, grouping bytes, and
@@ -32,6 +44,15 @@ std::optional<ImageData> extractEmbeddedArtwork (const juce::File& file);
 /** A deterministic, procedurally drawn cover for a song with no art: a hue picked from `seed`,
     a gradient, soft circles, and a row of bars. */
 juce::Image makeFallbackArtwork (const juce::String& seed, int size = 512);
+
+/** Limits a picture to about what a 4K screen can show, with room for the zoom of the visuals: one that is
+    more than 1.5 times as large as that is scaled down, but never below it. Any other picture is returned
+    untouched. */
+juce::Image fitForDisplay (juce::Image image);
+
+/** The picture in a file, fitted for display; invalid if it cannot be read. Slow for a large picture
+    (hundreds of milliseconds at 6000 x 6000). Callable from any thread. */
+juce::Image loadArtworkForDisplay (const juce::File& file);
 
 juce::MemoryBlock encodePng (const juce::Image& image);
 

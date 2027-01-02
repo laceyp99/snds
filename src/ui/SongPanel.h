@@ -6,9 +6,11 @@
 #include "app/MixService.h"
 #include "app/PlaybackController.h"
 #include "app/SongSession.h"
+#include "model/Artwork.h"
 #include "rendering/ArtworkPalette.h"
 #include "rendering/VisualController.h"
 #include "rendering/VisualHost.h"
+#include "ui/ArtworkLoader.h"
 #include "ui/FullscreenVisuals.h"
 #include "ui/Keys.h"
 
@@ -29,6 +31,9 @@ namespace snds
     Selecting the Original makes it static. The host is started once the panel is on screen (the GPU
     tier needs a visible window). Intensity and effects on/off are session settings, not mix state:
     nothing here is persisted and the mix reset does not touch them.
+
+    The song's picture is decoded in the background (ArtworkLoader). An ordinary cover still appears with
+    its song; while a large one loads, the cap is plain (never the previous song's picture) and the colours stay.
 
     Fullscreen moves the same host into a FullscreenVisualsWindow (square framing) and back.
 */
@@ -89,6 +94,12 @@ public:
         off to get an ordinary window. */
     bool useKioskMode = true;
 
+    /** Reads a picture file, on a background thread. Tests replace it. */
+    std::function<juce::Image (const juce::File&)> decodeArtwork = loadArtworkForDisplay;
+
+    /** True while the open song's picture is still being decoded. */
+    bool isArtworkLoading() const noexcept { return artworkLoader.isLoading(); }
+
     /** One visuals tick (the timer calls it): starts the host when allowed, follows the Original/Stem
         Mix choice, feeds the controller, and refreshes the detail line. Public for tests. */
     void tickVisuals();
@@ -128,6 +139,20 @@ public:
 
 private:
     void timerCallback() override { tickVisuals(); }
+    /** What the shown picture was made from: a changed file is another picture. */
+    struct ArtworkSource
+    {
+        explicit ArtworkSource (const OpenSong& song);
+        bool operator== (const ArtworkSource&) const = default;
+
+        juce::File file;
+        juce::Time modified;
+        juce::int64 size = 0;
+        juce::String seed; // of the generated cover, for a song without a usable picture
+    };
+
+    void loadArtwork();
+    void showArtwork (const juce::Image& image);
     void refreshTheme();
     void applyTheme();
     juce::Colour basePanelColour() const;
@@ -139,7 +164,8 @@ private:
     juce::Rectangle<int> wooferBounds() const;
 
     std::optional<OpenSong> song;
-    juce::Image artwork;
+    juce::Image artwork; // invalid while it loads
+    std::optional<ArtworkSource> artworkSource;
     PlaybackController* playback = nullptr;
     MixService* mixService = nullptr;
 
@@ -159,6 +185,7 @@ private:
     int ticksSinceDetail = 1000;
     std::unique_ptr<FullscreenVisualsWindow> fullscreen;
     rendering::ThemePalette theme;
+    ArtworkLoader artworkLoader; // last: destroyed first, so nothing is delivered to a dying panel
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (SongPanel)
 };
