@@ -358,13 +358,19 @@ private:
             expect (rig.cache.findEntry (key)->isPlayable());
         }
 
-        beginTest ("A full disk says how to fix it and does not offer a pointless retry");
+        beginTest ("A full disk says how to fix it, leaves no job folder, and a retry works once there is room");
         {
             Rig rig (*this, "disk-full");
             expect (rig.importAndPrepare (writeWav (workRoot.child ("music\\full.wav"), 280.0)));
             const auto& status = rig.session->status();
-            expect (status.state == State::failed && ! status.canRetry && ! status.canRetryOnCpu);
+            expect (status.state == State::failed && status.canRetry && ! status.canRetryOnCpu);
             expect (status.guidance.contains ("Free some disk space"), status.guidance);
+            expect (rig.cache.listJobs().empty(), "the artwork and logs do not stay on a full disk");
+
+            rig.mode = "publish";
+            rig.session->retry();
+            expect (rig.queue.pumpUntil ([&] { return ! rig.session->status().isBusy(); }, 60000));
+            expect (rig.session->openSong().has_value());
         }
 
         beginTest ("A crashed worker is reported with its stderr and keeps the job folder");

@@ -84,7 +84,8 @@ importSong -> validate + read embedded art (AsyncTask) -> fingerprint (Fingerpri
        cancelled/kill  -> delete jobs\<id>; a package published just before the cancel is opened
        failure         -> message + guidance by code; cache_conflict preserves the entry and offers
                           "Try again"; retry_cpu offers "Retry on CPU"; jobs\<id> stays on
-                          failures for diagnosis (worker-stderr.log), quarantine cleans audio
+                          failures for diagnosis (worker-stderr.log), quarantine cleans audio;
+                          disk_full deletes jobs\<id> too
        crash/protocol  -> failure with stderr tail; jobs\<id> kept
 ```
 
