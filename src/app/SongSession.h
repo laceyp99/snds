@@ -25,7 +25,7 @@ enum class SessionState
     checking,        // validating the file and reading it for its fingerprint
     awaitingArtwork, // waiting for the user's artwork decision (provideArtwork)
     preparing,       // the worker is separating the song
-    cancelling,      // cancel sent; waiting for the worker to stop
+    cancelling,      // the worker is being terminated
     locating,        // checking a file offered as the original of the open song
     failed           // the last operation failed; the message says why
 };
@@ -108,7 +108,6 @@ struct SessionEnvironment
     std::function<std::optional<juce::int64> (const juce::File&)> originalSize;
 
     Dispatcher dispatcher; // empty: the message thread
-    int cancelGraceMs = 5000;
     int prepareTimeoutMs = 60 * 60 * 1000;
 };
 

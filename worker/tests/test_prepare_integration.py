@@ -199,7 +199,7 @@ def test_a_killed_worker_leaves_no_playable_entry_and_the_next_job_succeeds(
 
     victim.send(request)
     victim.events_until(lambda e: e["type"] == "progress" and e["stage"] == "separating")
-    victim.process.kill()  # what TerminateJobObject does after the grace period
+    victim.process.kill()  # what TerminateJobObject does on Cancel
     events, code = victim.finish()
 
     assert code != 0

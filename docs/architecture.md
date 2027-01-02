@@ -32,8 +32,10 @@ are in `docs/protocol.md`.
    event types are counted and logged. An unsupported `protocol` kills the job
    (`protocolViolation`).
 5. stderr is drained into the app log (redacted) and `jobs\<id>\worker-stderr.log`.
-6. **Cancel**: `{"type":"cancel"}` then stdin close; after `cancelGraceMs` the job is terminated
-   with exit code 99. The overall `timeoutMs` takes the same path.
+6. **Cancel** terminates the job at once with exit code 99, and so does the overall `timeoutMs`. The
+   worker is not asked to stop first: it checks for that only between segments and not while
+   libraries load, and all it would do is delete files in the job folder, which the app does
+   itself. It is safe at any moment because a song is published by one folder rename.
 7. When the main process exits, the job is terminated too, so a straggler cannot hold the pipes.
    The outcome is `resolveJobOutcome(exitCode, terminalEvent)`; the app does not wait for stderr EOF
    to decide it.

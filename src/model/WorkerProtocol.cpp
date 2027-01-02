@@ -301,11 +301,6 @@ juce::String buildPrepareRequest (const PrepareRequest& request)
     return escapeNonAscii (juce::JSON::toString (juce::var (root), true, 20));
 }
 
-juce::String buildCancelLine()
-{
-    return juce::String (R"({"protocol":1,"type":"cancel"})");
-}
-
 ExitMeaning classifyExitCode (int exitCode)
 {
     switch (exitCode)

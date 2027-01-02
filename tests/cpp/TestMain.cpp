@@ -8,13 +8,10 @@
 #include <windows.h>
 
 #include <algorithm>
-#include <atomic>
 #include <fstream>
 #include <iostream>
-#include <process.h>
 #include <string>
 #include <string_view>
-#include <thread>
 #include <utility>
 #include <vector>
 
@@ -101,7 +98,6 @@ void emit (const std::string& line)
 }
 
 const std::string acceptedEvent = R"({"protocol":1,"type":"accepted","jobId":"job1","device":"cpu"})";
-const std::string cancelledEvent = R"({"protocol":1,"type":"cancelled","reason":"requested"})";
 const std::string resultEvent = R"({"protocol":1,"type":"result","cacheDir":"C:\cache\key","summary":{"bpm":120}})";
 
 std::string stageEvent (const char* id, int index)
@@ -124,13 +120,6 @@ void emitNormalRun()
     emit (stageEvent ("separating", 2));
     emit (progressEvent ("separating", 0.25));
     emit (resultEvent);
-}
-
-[[noreturn]] void quit (int code)
-{
-    std::cout << std::flush;
-    std::cerr << std::flush;
-    _exit (code); // not exit(): a thread may be blocked reading stdin
 }
 
 void sleepForever()
@@ -221,6 +210,9 @@ int runFakePublish (const std::string& request, const std::string& mode)
     for (const auto& file : jobDir.findChildFiles (juce::File::findFiles, false))
         file.deleteFile();
 
+    if (mode == "publish-hang")
+        sleepForever(); // ended by the app after the song is published, before the result
+
     emit (resultEvent);
     return 0;
 }
@@ -240,7 +232,7 @@ int runFakePrepare (const char* executable)
         return 0;
     }
 
-    if (mode == "publish" || mode == "cuda-fail" || mode == "disk-full" || mode == "conflict")
+    if (mode == "publish" || mode == "publish-hang" || mode == "cuda-fail" || mode == "disk-full" || mode == "conflict")
         return runFakePublish (request, mode);
 
     if (mode == "fail")
@@ -293,35 +285,6 @@ int runFakePrepare (const char* executable)
         emit (stageEvent ("decoding", 1));
         sleepForever(); // ignores the cancel line and stdin closing
         return 0;
-    }
-
-    if (mode == "cooperative")
-    {
-        std::atomic<bool> stop { false };
-        std::thread (
-            [&stop]
-            {
-                std::string line;
-                while (std::getline (std::cin, line))
-                {
-                    if (line.find ("cancel") != std::string::npos)
-                        break;
-                }
-                stop = true;
-            })
-            .detach();
-
-        emit (acceptedEvent);
-        emit (stageEvent ("decoding", 1));
-
-        while (! stop)
-        {
-            emit (progressEvent ("decoding", 0.1));
-            juce::Thread::sleep (20);
-        }
-
-        emit (cancelledEvent);
-        quit (12);
     }
 
     if (mode == "flood")

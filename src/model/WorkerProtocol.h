@@ -144,9 +144,6 @@ struct PrepareRequest
 /** The one-line, pure-ASCII JSON request, without a trailing newline. */
 juce::String buildPrepareRequest (const PrepareRequest& request);
 
-/** The control line that asks the worker to cancel gracefully, without a trailing newline. */
-juce::String buildCancelLine();
-
 // --- Exit codes ---------------------------------------------------------------------------
 
 /** What an exit code means on its own. */

@@ -13,7 +13,9 @@
 #include <windows.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
+#include <cstddef>
 #include <mutex>
 #include <string>
 #include <vector>
@@ -343,6 +345,27 @@ void readLines (HANDLE handle, Handler&& onLine)
     if (! pending.empty())
         emit (std::move (pending)); // an unterminated tail
 }
+
+/** The processes in the job right now, opened so that their end can be waited for. */
+std::vector<Handle> openJobProcesses (HANDLE job)
+{
+    constexpr DWORD maxProcesses = 64; // normally two: the launcher and the interpreter
+    alignas (JOBOBJECT_BASIC_PROCESS_ID_LIST)
+        std::array<std::byte, sizeof (JOBOBJECT_BASIC_PROCESS_ID_LIST) + maxProcesses * sizeof (ULONG_PTR)>
+            storage {};
+    auto* list = reinterpret_cast<JOBOBJECT_BASIC_PROCESS_ID_LIST*> (storage.data());
+    std::vector<Handle> processes;
+
+    // With more processes than fit the call fails but still fills the list.
+    QueryInformationJobObject (job, JobObjectBasicProcessIdList, list, static_cast<DWORD> (storage.size()), nullptr);
+
+    for (DWORD i = 0; i < list->NumberOfProcessIdsInList; ++i)
+        if (Handle process (OpenProcess (SYNCHRONIZE, FALSE, static_cast<DWORD> (list->ProcessIdList[i])));
+            process.valid())
+            processes.push_back (std::move (process));
+
+    return processes;
+}
 } // namespace
 
 void WorkerProcess::Shared::handleStdoutLine (const juce::String& line)
@@ -568,14 +591,14 @@ WorkerJobResult WorkerProcess::Shared::execute()
         logWarning ("Could not write the request to the worker's stdin.");
 
     // --- wait, cancel, timeout -------------------------------------------------------------
-    bool cancelSent = false;
     bool killed = false;
-    double cancelSentAt = 0.0;
+    std::vector<Handle> killedProcesses;
 
     const auto terminateTree = [&]
     {
         if (! killed)
         {
+            killedProcesses = openJobProcesses (job.get());
             TerminateJobObject (job.get(), static_cast<UINT> (exitcode::killedByApp));
             killed = true;
             result.killedByApp = true;
@@ -584,36 +607,23 @@ WorkerJobResult WorkerProcess::Shared::execute()
 
     while (WaitForSingleObject (process.get(), 20) == WAIT_TIMEOUT)
     {
-        const auto now = millisecondsNow();
-
-        if (abandon || protocolFailed)
-        {
-            terminateTree();
-            continue;
-        }
-
-        if (options.timeoutMs > 0 && ! cancelSent && now - startedAt >= options.timeoutMs)
+        if (options.timeoutMs > 0 && ! cancelRequested && millisecondsNow() - startedAt >= options.timeoutMs)
         {
             result.timedOut = true;
             cancelRequested = true;
-            logWarning ("The worker timed out; cancelling.");
+            logWarning ("The worker timed out; terminating it.");
         }
 
-        if (cancelRequested && ! cancelSent)
-        {
-            // The cancel line first; closing stdin cancels as well if the line is missed.
-            writeAll (input.parentEnd.get(), buildCancelLine() + "\n");
-            input.parentEnd.reset();
-            cancelSent = true;
-            cancelSentAt = now;
-        }
-
-        if (cancelSent && now - cancelSentAt >= options.cancelGraceMs)
-        {
-            logWarning ("The worker did not stop after the cancel request; terminating it.");
+        if (abandon || protocolFailed || cancelRequested)
             terminateTree();
-        }
     }
+
+    // The launcher goes first; the interpreter may still be finishing a write or the publishing
+    // rename, or hold files open. Nothing in jobDir or the cache changes once all have ended.
+    const auto treeDeadline = millisecondsNow() + 2000.0;
+
+    for (const auto& member : killedProcesses)
+        WaitForSingleObject (member.get(), static_cast<DWORD> (std::max (0.0, treeDeadline - millisecondsNow())));
 
     DWORD rawExit = 0;
     GetExitCodeProcess (process.get(), &rawExit);
