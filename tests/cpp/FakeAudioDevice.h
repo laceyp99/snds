@@ -151,7 +151,7 @@ public:
 
     juce::AudioIODevice* createDevice (const juce::String& outputName, const juce::String&) override
     {
-        if (! names.contains (outputName))
+        if (! names.contains (outputName) || outputName == removed)
             return nullptr;
 
         auto* device = new FakeDevice (outputName,
@@ -182,11 +182,27 @@ public:
         callDeviceChangeListeners();
     }
 
+    /** What a real unplug looks like on Windows: the open device closes itself and cannot be opened
+        again, while it stays listed until unlist() (about half a second later). */
+    void stopBeforeUnlisting()
+    {
+        removed = live->getName();
+        live->close();
+    }
+
+    void unlist()
+    {
+        names.removeString (removed);
+        removed = {};
+        callDeviceChangeListeners();
+    }
+
     void setInitialDevices (const juce::StringArray& list) { names = list; }
     FakeDevice* current() const { return live; }
 
 private:
     juce::StringArray names;
+    juce::String removed; // gone, but still listed
     FakeDevice* live = nullptr;
 };
 

@@ -103,8 +103,9 @@ has the technical text.
   **Locate Original...** and pick the file. SNDS checks its size and hash, so a different file
   is refused.
 - **Audio settings...** (in the menu) opens a window to pick the output device, sample rate and buffer size. If
-  the device disappears, playback stops and keeps its position; **Reconnect** (in that window, and
-  on the error banner) brings it back.
+  the device disappears, playback stops and keeps its position, and SNDS switches to another output
+  if there is one. Press Play to carry on there. SNDS switches back when the chosen device returns;
+  **Reconnect** (in that window, and on the error banner) tries it at once.
 
 The audio always plays at the song's speed. Changing the tempo (below) never retimes the music.
 

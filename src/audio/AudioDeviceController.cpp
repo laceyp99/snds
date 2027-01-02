@@ -83,6 +83,7 @@ void AudioDeviceController::reconnect()
     {
         restartTimes.clear();
         lastFailedOpenMs = -1.0e9;
+        lastFallbackMs = -1.0e9;
         if (preferredIsAvailable() && ! activeIsPreferred())
             openPreferred();
         else
@@ -229,6 +230,21 @@ void AudioDeviceController::openPreferred()
     evaluate();
 }
 
+void AudioDeviceController::openFallback()
+{
+    // JUCE only falls back by itself if the lost device is still open when it leaves the list. Windows
+    // stops the device first and updates the list about half a second later, so nothing is open by then.
+    lastFallbackMs = juce::Time::getMillisecondCounterHiRes();
+    reopening = true;
+    const auto error = manager.initialise (0, 2, nullptr, true); // does not count as the user's choice
+    reopening = false;
+
+    if (error.isNotEmpty())
+        logWarning ("Audio: could not open another device: " + error);
+
+    evaluate();
+}
+
 void AudioDeviceController::evaluate()
 {
     if (reopening)
@@ -249,6 +265,12 @@ void AudioDeviceController::evaluate()
         {
             restartTimes.push_back (now);
             openPreferred();
+            return;
+        }
+
+        if (! userEditing && now - lastFallbackMs > 1000.0 && ! preferredIsAvailable())
+        {
+            openFallback();
             return;
         }
 

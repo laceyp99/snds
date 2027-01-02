@@ -95,6 +95,7 @@ public:
         testPersistence();
         testRateAndBufferChange();
         testLossAndRecovery();
+        testUnplugThatStopsTheDeviceFirst();
         testErrorWithoutRemoval();
         testNoDeviceAtAll();
         testSavedDeviceMissingAtStart();
@@ -254,6 +255,45 @@ private:
 
             expect (contiguous);
         }
+    }
+
+    void testUnplugThatStopsTheDeviceFirst()
+    {
+        beginTest ("DeviceFlow: headphones that stop before Windows unlists them hand over to the speakers, paused");
+        Rig rig;
+        expectEquals (rig.controller.initialise (xmlFor ("Headphones", 44100.0)), juce::String());
+        expect (loadSong (rig.engine));
+        rig.engine.play();
+        rig.render (9000, 512);
+        const auto before = static_cast<juce::int64> (rig.engine.getPositionFrames());
+
+        rig.fake->stopBeforeUnlisting();
+        MessageLoop::pumpUntil ([&] { return ! rig.controller.getStatus().isUsable(); });
+        expect (! rig.controller.getStatus().isUsable(), "still listed, but it cannot be opened");
+        rig.fake->unlist();
+        MessageLoop::pumpUntil ([&] { return rig.controller.getStatus().isUsable(); });
+
+        expect (rig.controller.getStatus().state == DeviceStatus::State::fallback, "status: fallback");
+        expectEquals (rig.controller.getStatus().deviceName, juce::String ("Speakers"));
+        expectEquals (rig.controller.getStatus().preferredDeviceName, juce::String ("Headphones"));
+        expect (! rig.engine.isPlaying(), "the speakers stay silent until Play is pressed");
+        expectEquals (static_cast<juce::int64> (rig.engine.getPositionFrames()), before);
+        expect (std::none_of (rig.persisted.begin(),
+                              rig.persisted.end(),
+                              [] (const juce::String& xml) { return xml.contains ("Speakers"); }),
+                "the speakers are not stored as the user's choice");
+
+        if (! rig.controller.getStatus().isUsable())
+            return; // nothing below can run without a device
+
+        rig.engine.play();
+        rig.render (2000, 512);
+        expect (static_cast<juce::int64> (rig.engine.getPositionFrames()) > before, "Play works on the speakers");
+
+        rig.fake->plugIn ("Headphones");
+        MessageLoop::pumpUntil ([&] { return rig.controller.getStatus().state == DeviceStatus::State::running; });
+        expectEquals (rig.controller.getStatus().deviceName, juce::String ("Headphones"));
+        expect (! rig.engine.isPlaying(), "recovery does not start the music by itself");
     }
 
     void testErrorWithoutRemoval()
