@@ -7,7 +7,6 @@
 #include "audio/OriginalAlignment.h"
 #include "audio/PlaybackEngine.h"
 
-#include <atomic>
 #include <functional>
 #include <memory>
 #include <optional>
@@ -17,7 +16,7 @@ namespace snds
 enum class PlaybackState
 {
     unloaded,  // no song
-    preparing, // opening the stems and checking the original (background)
+    preparing, // opening the stems (background), or waiting for an audio device
     ready,     // loaded, at the start
     playing,
     paused,
@@ -75,9 +74,10 @@ struct PlaybackView
 
 /** Loads the open song into the PlaybackEngine and exposes the transport to the UI.
 
-    A song is opened off the message thread (stem files validated against song.json, the original
-    hashed against the cached source and aligned with the stems by planOriginal), then handed to
+    A song is opened off the message thread (stem files validated against song.json), then handed to
     the engine, paused at the start. If no audio device is running yet the prepared song waits for one.
+    The original is checked after that, without holding up Play: hashed against the cached source and
+    aligned with the stems by planOriginal, then added to the engine, playing or not.
 
     Message thread only. The engine's own callback is the only other thread that touches playback.
 */
@@ -102,9 +102,8 @@ public:
         original is located, keeps the playhead and leaves the transport paused. */
     void setSong (const std::optional<OpenSong>& song);
 
-    /** The original of the loaded song, opened with originalPending, was found or is missing. The stems
-        stay usable while a found one is checked; it then joins at the current position, and playback
-        continues. */
+    /** The original of the loaded song, opened with originalPending, was found or is missing. A found one is
+        checked and joins like any other. Ignored for another song, or once the original was located. */
     void originalResolved (const OpenSong& song);
 
     /** Releases every file of `key` before it is deleted from the cache. */
@@ -128,10 +127,14 @@ public:
     struct Prepared;
 
 private:
+    class OriginalCheck;
+
     void announce();
     void startPreparing (const OpenSong& song, std::int64_t keepFrame);
     void preparingFinished (std::shared_ptr<Prepared> prepared);
-    void checkLateOriginal();
+    void setOriginal (const OpenSong& song);
+    void startOriginalCheck();
+    void originalChecked (OriginalAvailability availability, std::unique_ptr<audio::FrameSource> source, bool rejected);
     void loadWhenPossible();
     void cancelPreparing();
 
@@ -147,12 +150,12 @@ private:
     bool engineHasSong = false;
     bool startedSinceLoad = false;
     std::int64_t resumeFrame = 0;
-    std::optional<OpenSong> lateOriginal; // the song with its original found late, until it is checked
-    std::shared_ptr<Prepared> waiting;    // prepared, but no device to load it into yet
+    std::shared_ptr<Prepared> waiting; // prepared, but no device to load it into yet
 
     std::unique_ptr<AsyncTask<std::shared_ptr<Prepared>>> task;
-    std::shared_ptr<std::atomic<bool>> cancelFlag;
-    std::shared_ptr<std::atomic<bool>> alive { std::make_shared<std::atomic<bool>> (true) };
+    std::unique_ptr<OriginalCheck> originalCheck; // null when none is running
+    std::optional<OpenSong> uncheckedOriginal;    // the song with its original, until the check starts
+    bool originalPending = false;                 // the original is still being looked for
 
     JUCE_DECLARE_NON_COPYABLE_WITH_LEAK_DETECTOR (PlaybackController)
 };

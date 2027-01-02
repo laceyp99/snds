@@ -80,7 +80,8 @@ For other opt-in tests, use a scratch `SNDS_HOME` to keep writes out of `%LOCALA
 ## Measured baselines
 
 The reopen timings below predate the background source hash check. Reopening still needs no
-separation worker, but identity verification now reads the full original before enabling A/B.
+separation worker. Play is ready once the stems are open; only Original A/B waits for the full read of
+the original that verifies its identity.
 
 Measured on 2026-10-06 on one development laptop: Intel Core i5-13500H (12 cores, 16 threads),
 32 GB RAM, NVIDIA RTX 4050 Laptop GPU (driver 560.94, CUDA 12.1), Windows 11. **This is not the

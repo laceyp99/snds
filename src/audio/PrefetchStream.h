@@ -31,13 +31,16 @@ namespace snds::audio
 class PrefetchStream
 {
 public:
-    /** `limitFrames` is the song length every stream shares; frames the source lacks are zeros. */
+    /** `limitFrames` is the song length every stream shares; frames the source lacks are zeros.
+        `playingAlready` is a stream of the same seek target that may be playing: this one then
+        starts where that one has been consumed to, rather than at the last seek. */
     PrefetchStream (std::unique_ptr<FrameSource> source,
                     const SeekTarget& seekTarget,
                     std::int64_t limitFrames,
                     int ringFrames,
                     int chunkFrames,
-                    const std::atomic<bool>* loopFlag = nullptr);
+                    const std::atomic<bool>* loopFlag = nullptr,
+                    const PrefetchStream* playingAlready = nullptr);
 
     //==============================================================================
     // Prefetch thread.
@@ -56,6 +59,10 @@ public:
     /** Copies `numFrames` (<= available()) into `destination` (two channels) and consumes them.
         Returns false, consuming nothing, if a seek raced the copy. */
     bool read (std::uint32_t generation, float* const* destination, int numFrames) noexcept;
+
+    /** Drops buffered frames until `count` frames of the generation are consumed in all, for a
+        stream that joined late. Returns false while the producer has not read that far yet. */
+    bool catchUp (std::uint32_t generation, std::int64_t count) noexcept;
 
     //==============================================================================
     // Any thread.

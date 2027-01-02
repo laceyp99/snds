@@ -474,6 +474,35 @@ PlaybackSources markerSourcesWithOriginal (std::int64_t frames, float originalSc
     return sources;
 }
 
+/** Holds back every read until opened, like an original on storage that has stopped answering. */
+struct GatedSource final : FrameSource
+{
+    GatedSource (std::int64_t frames, float scaleToUse, std::shared_ptr<juce::WaitableEvent> gateToUse)
+        : length (frames),
+          scale (scaleToUse),
+          gate (std::move (gateToUse))
+    {
+    }
+
+    int getSampleRate() const noexcept override { return rate; }
+    std::int64_t getLengthInFrames() const noexcept override { return length; }
+
+    bool read (std::int64_t startFrame, float* const* destination, int numFrames) override
+    {
+        gate->wait (20000);
+
+        for (int c = 0; c < 2; ++c)
+            for (int i = 0; i < numFrames; ++i)
+                destination[c][i] = startFrame + i < length ? scale * expectedUnitySum (startFrame + i, c) : 0.0f;
+
+        return true;
+    }
+
+    const std::int64_t length;
+    const float scale;
+    const std::shared_ptr<juce::WaitableEvent> gate; // manual reset: stays open
+};
+
 class OriginalABTests final : public juce::UnitTest
 {
 public:
@@ -491,6 +520,9 @@ public:
         testClickFree();
         testLoopAndMemory();
         testMp3Playback();
+        testAttachWhilePlaying();
+        testAttachWhilePaused();
+        testAttachRefusals();
     }
 
 private:
@@ -805,6 +837,142 @@ private:
         logMessage ("Original vs Stem Mix on the MP3 fixture: rms difference " + juce::String (rms, 5) + ", peak "
                     + juce::String (peak, 4));
         expect (rms < 0.003 && peak < 0.02, "the two mixes are the same audio (only MP3 coding error differs)");
+    }
+
+    /** Renders at a pace the stems' prefetch keeps up with, without waiting for the original. */
+    static void append (Rendered& all, PlaybackEngine& engine, int blocks)
+    {
+        for (int i = 0; i < blocks; ++i)
+        {
+            const auto block = renderOffline (engine, 512, 512, false);
+            all.left.insert (all.left.end(), block.left.begin(), block.left.end());
+            all.right.insert (all.right.end(), block.right.begin(), block.right.end());
+            juce::Thread::sleep (2);
+        }
+    }
+
+    static std::unique_ptr<GatedSource> gated (std::int64_t frames, const std::shared_ptr<juce::WaitableEvent>& gate)
+    {
+        return std::make_unique<GatedSource> (frames, 0.5f, gate);
+    }
+
+    void testAttachWhilePlaying()
+    {
+        beginTest ("OriginalAB: an original attached during looped playback, and slow to arrive, never disturbs the "
+                   "stems, then fades in at the right frame");
+        constexpr std::int64_t loopLength = 60013;
+        const auto gate = std::make_shared<juce::WaitableEvent> (true);
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        expect (engine.load (makeMarkerSources (rate, loopLength)));
+        expect (engine.waitForReadAhead (512, 20000));
+        engine.setLooping (true);
+        engine.play();
+
+        Rendered all;
+        append (all, engine, 140); // into the second pass of the loop
+        expect (engine.attachOriginal (gated (loopLength, gate)));
+        expect (engine.hasOriginal() && engine.isPlaying() && ! engine.isOriginalSelected());
+        append (all, engine, 40);
+        expect (engine.setOriginalSelected (true)); // chosen before any of it has been read
+        append (all, engine, 40);
+        const auto opened = all.size();
+        gate->signal();
+        append (all, engine, 150);
+
+        expectEquals (engine.getUnderrunCount(), 0);
+        expect (engine.isPlaying() && engine.isLooping());
+
+        // Every sample is the stem mix, then (once) a blend, then the original, always of the same song frame.
+        std::int64_t firstBlend = -1, firstOriginal = -1;
+        bool intact = true;
+
+        for (std::int64_t i = ramp; i < all.size() && intact; ++i)
+        {
+            const auto song = i % loopLength;
+
+            if (song < 400 || song > loopLength - 400)
+                continue; // the dip around the loop seam
+
+            const auto stems = expectedUnitySum (song, 0);
+            const auto out = all.left[static_cast<size_t> (i)];
+
+            if (firstOriginal < 0 && firstBlend < 0 && out == stems)
+                continue;
+
+            if (firstBlend < 0)
+                firstBlend = i;
+
+            if (firstOriginal < 0 && out == 0.5f * stems)
+                firstOriginal = i;
+
+            intact = firstOriginal >= 0 ? out == 0.5f * stems : (out <= stems && out >= 0.5f * stems);
+        }
+
+        expect (intact, "continuous and aligned");
+        expect (firstBlend >= opened, "the stem mix plays until the original has arrived");
+        expect (firstOriginal > firstBlend && firstOriginal - firstBlend < 1323 + 900, "then a 30 ms crossfade");
+    }
+
+    void testAttachWhilePaused()
+    {
+        beginTest ("OriginalAB: an original attached while paused keeps the playhead, and choosing it plays it from "
+                   "the first sample");
+        const auto gate = std::make_shared<juce::WaitableEvent> (true);
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        expect (engine.load (makeMarkerSources (rate, length)));
+        engine.setLooping (true);
+        engine.play();
+        renderOffline (engine, 30000, 512);
+        engine.pause();
+        renderOffline (engine, 1024, 512);
+        const auto paused = engine.getPositionFrames();
+
+        expect (engine.attachOriginal (gated (length, gate)));
+        expect (! engine.isPlaying() && ! engine.isAudible() && engine.isLooping());
+        expectEquals (static_cast<juce::int64> (engine.getPositionFrames()), static_cast<juce::int64> (paused));
+
+        engine.setOriginalSelected (true);
+        engine.play();
+        Rendered early;
+        append (early, engine, 10);
+        expect (std::all_of (early.left.begin(), early.left.end(), [] (float v) { return v == 0.0f; }),
+                "a start on the original waits for it instead of playing the other mix");
+
+        gate->signal();
+        const auto rendered = renderOffline (engine, 6000, 512);
+        expect (findScaledRun (rendered, paused + ramp - 1, 3000, 0.5f) >= 0, "it resumes at the paused frame");
+        expectEquals (engine.getUnderrunCount(), 0);
+
+        beginTest ("OriginalAB: an attached original follows seeks like one that was loaded with the song");
+        engine.setOriginalSelected (false);
+        renderOffline (engine, 3000, 512);
+        engine.seek (100000);
+        expect (findScaledRun (renderOffline (engine, 6000, 512), 100000 + ramp - 1, 3000, 1.0f) >= 0);
+        engine.setOriginalSelected (true);
+        renderOffline (engine, 3000, 512);
+        engine.seek (50000);
+        expect (findScaledRun (renderOffline (engine, 6000, 512), 50000 + ramp - 1, 3000, 0.5f) >= 0);
+    }
+
+    void testAttachRefusals()
+    {
+        beginTest ("OriginalAB: attaching needs a loaded song without an original, at the same sample rate");
+        const auto gate = std::make_shared<juce::WaitableEvent> (true);
+        gate->signal();
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        expect (! engine.attachOriginal (gated (30000, gate)));
+        expect (engine.load (makeMarkerSources (rate, 30000)));
+        expect (! engine.attachOriginal (nullptr));
+        expect (! engine.attachOriginal (
+            std::make_unique<SyntheticSource> (48000, 30000, [] (std::int64_t, int) { return 0.0f; })));
+        expect (! engine.hasOriginal());
+        const auto before = engine.getReservedBytes();
+        expect (engine.attachOriginal (gated (30000, gate)));
+        expect (engine.getReservedBytes() > before);
+        expect (! engine.attachOriginal (gated (30000, gate)), "only one");
     }
 };
 

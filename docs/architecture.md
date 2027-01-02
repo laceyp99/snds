@@ -109,9 +109,8 @@ openEntry -> start the lookup -> wait at most 20 ms for it
 
 The lookup is an `AbandonableTask`: unlike `AsyncTask`, destroying it does not wait for the thread, and
 its answer is dropped. Opening another song, closing the song, locating the original by hand and
-quitting all abandon it. `PlaybackController::originalResolved` checks an original that was found late
-in the background while the stems stay playable, then adds it at the current playhead without touching
-the mix; if the song is playing it carries on.
+quitting all abandon it. `PlaybackController::originalResolved` takes a late answer: a found original goes
+through the same check as one found at once (see [Playback in the app](#playback-in-the-app)).
 
 `Settings.forceCpu` becomes `compute.preference: "cpu"`; `retryOnCpu` forces it once.
 
@@ -131,11 +130,17 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 
 - **Opening a song** (`SongSession::onSongOpened` -> `PlaybackController::setSong`): on a
   background task the four stems are opened and checked against `song.json` (rate, stereo, frame
-  count); if the original is available its content hash and size must match the cached source
-  before `planOriginal` verifies its alignment (MP3 gapless
-  offset + cross-correlation, summary logged). The prepared song is handed to the engine, paused
-  at the start. A song prepared before the device is up waits for it. Opening the same song again
-  (the original was located) keeps the playhead.
+  count) and handed to the engine, paused at the start: Play works from here. A song prepared before
+  the device is up waits for it. Opening the same song again (the original was located) keeps the
+  playhead.
+- **Checking the original** never holds up Play. Once the stems are open and the original is found, a
+  second task (`PlaybackController::OriginalCheck`, an `AbandonableTask`) requires its content hash and
+  size to match the cached source, then `planOriginal` verifies its alignment (MP3 gapless offset +
+  cross-correlation, summary logged). The verified original is added to the loaded song with
+  `PlaybackEngine::attachOriginal`, playing or paused, with no effect on the sound, position or loop.
+  The original may be on slow or disconnected storage, so nothing waits for this task: leaving the song
+  or closing the app cancels it, which closes its own copies of the stem files at once, and its thread
+  ends by itself when the pending read returns.
 - **Views, not logic, in the UI**: `TransportBar` polls `PlaybackController::view()` at 20 Hz.
   States: unloaded, preparing (also "waiting for an audio device"), ready, playing, paused,
   failed (a stem is unusable or its size differs from `song.json`); orthogonally the original is
@@ -155,9 +160,9 @@ and the `AudioDeviceController`. `MainComponent` receives a pointer and builds a
 | Thread | Runs | Never does |
 |---|---|---|
 | Audio callback (the device's thread) | `PlaybackEngine::process` and, inside it, the stem mix stage, the A/B crossfade and the resampler | see "The callback never" below |
-| Prefetch thread (one per loaded song) | `PrefetchThread`: the only caller of `FrameSource::read` (WAV/MP3 decoding, disk) | touch the transport or the mix |
-| Message thread | UI, `PlaybackController`, `AudioDeviceController`, `load`/`unload`/`prepare`/`seek`/`play`/`pause`/`setLooping`/`setOriginalSelected`/`deviceStopped`, parameter writes, logging | run `process` |
-| Background tasks (`AsyncTask`) | opening stems, `planOriginal` (decode + FFT correlation) | touch the engine; results return through the dispatcher |
+| Prefetch threads (per loaded song: one for the stems, one for the original) | `PrefetchThread`: the only caller of `FrameSource::read` on the streams that play (WAV/MP3 decoding, disk) | touch the transport or the mix |
+| Message thread | UI, `PlaybackController`, `AudioDeviceController`, `load`/`attachOriginal`/`unload`/`prepare`/`seek`/`play`/`pause`/`setLooping`/`setOriginalSelected`/`deviceStopped`, parameter writes, logging | run `process` |
+| Background tasks (`AsyncTask`, `AbandonableTask`) | opening stems; looking for the original, hashing it and `planOriginal` (decode + FFT correlation) | touch the engine; results return through the dispatcher |
 
 **The callback never** allocates or frees heap memory, reads or writes files, talks to the worker,
 logs, calls the renderer or any UI/JUCE message-manager code, waits (event, sleep, join) or takes
@@ -172,6 +177,7 @@ block is silence and the callback moves on.
 | message -> audio | atomics: `playing`, `looping`, `originalWanted`, `pendingSeek`; the shared `SeekTarget` (one word: 24-bit generation + 40-bit frame, CAS-published); the mix `ParameterStore` snapshot (seqlock read) |
 | prefetch -> audio | one SPSC ring per stream; `published`/`consumed` counters carry the seek generation, a seqlock-style re-check after each copy rejects frames a flush may have overwritten; no locks |
 | audio -> message/UI/visuals | atomics only: position, `buffering`, `audible`, `reachedEnd`, underrun count, `MeterStore` |
+| message -> audio (original attached) | one atomic pointer, set at most once per loaded song and valid until the song is unloaded |
 | message <-> audio (song swap) | `sessionLock`: the control side holds it for a pointer swap, `prepare` and `deviceStopped`; the audio side only try-locks |
 
 **Transport rules.** One clock, in source-rate frames, is the position authority for all streams
@@ -180,6 +186,11 @@ generation in the shared `SeekTarget`: it reaches every stream or none. While pl
 thread fades out (10 ms), publishes the seek itself, and every stream refills; playback resumes
 only when all streams hold safe read-ahead (250 ms). Each chunk is read from all streams or from
 none, so an underrun is silence plus a re-buffer, never skew.
+
+An original attached mid-song starts its stream at the playhead. The audio thread drops what the stems
+have played meanwhile, and the original joins the lockstep above once it is level with them and holds
+safe read-ahead. Until it has joined, the stem mix does not wait for it: choosing Original while playing
+crossfades when it joins, and a start on Original waits for it.
 
 **Obligations for what plugs in.**
 - The stem mix stage (`StemMixStage`, `dsp::MixProcessor`) obeys the callback rules: allocate in

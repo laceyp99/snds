@@ -96,8 +96,8 @@ has the technical text.
   apply when the mix is heard again. The FX panel's note says why.
   Both modes share final output protection at -0.3 dBFS, so peaks above that ceiling are reduced.
 - Before enabling Original, SNDS checks the source file's size and SHA-256 in the background,
-  then checks alignment. A changed or unreadable original disables A/B while its prepared stems
-  remain playable.
+  then checks alignment. You can play the song meanwhile. A changed or unreadable original
+  disables A/B while its prepared stems remain playable.
 - If the original moved or changed, Stem Mix still plays. The **A | B** switch is greyed out, and
   the player says "Original unavailable." with the reason. Press
   **Locate Original...** and pick the file. SNDS checks its size and hash, so a different file

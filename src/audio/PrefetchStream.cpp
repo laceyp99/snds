@@ -10,7 +10,8 @@ PrefetchStream::PrefetchStream (std::unique_ptr<FrameSource> sourceToUse,
                                 std::int64_t limitFrames,
                                 int ringSize,
                                 int chunkSize,
-                                const std::atomic<bool>* loopFlag)
+                                const std::atomic<bool>* loopFlag,
+                                const PrefetchStream* playingAlready)
     : source (std::move (sourceToUse)),
       seekTarget (target),
       limit (limitFrames),
@@ -32,9 +33,15 @@ PrefetchStream::PrefetchStream (std::unique_ptr<FrameSource> sourceToUse,
     producerGeneration = initial.generation;
     consumerGeneration = initial.generation;
     producerStart = initial.frame;
+
+    if (playingAlready != nullptr)
+        if (const auto other = unpack (playingAlready->consumed.load (std::memory_order_acquire));
+            other.generation == initial.generation)
+            producerHead = consumerTail = other.count;
+
     publishedStart.store (producerStart);
-    published.store (pack ({ producerGeneration, 0 }));
-    consumed.store (pack ({ producerGeneration, 0 }));
+    published.store (pack ({ producerGeneration, producerHead }));
+    consumed.store (pack ({ producerGeneration, consumerTail }));
 }
 
 std::size_t PrefetchStream::getReservedBytes() const noexcept
@@ -144,6 +151,19 @@ bool PrefetchStream::read (std::uint32_t generation, float* const* destination, 
     consumerTail += numFrames;
     consumed.store (pack ({ generation, consumerTail }), std::memory_order_release);
     return true;
+}
+
+bool PrefetchStream::catchUp (std::uint32_t generation, std::int64_t count) noexcept
+{
+    const auto skipped = std::min<std::int64_t> (available (generation), count - consumerTail);
+
+    if (skipped > 0)
+    {
+        consumerTail += skipped;
+        consumed.store (pack ({ generation, consumerTail }), std::memory_order_release);
+    }
+
+    return consumerTail == count;
 }
 
 int PrefetchStream::peekAvailable (std::uint32_t generation) const noexcept

@@ -328,6 +328,7 @@ public:
         testStemsAtMatchingRate();
         testResamplingPaths();
         testOriginalAB();
+        testOriginalAttachedWhilePlaying();
         testLoopAndEnd();
         testTransportChurn();
         testUnderrun();
@@ -461,6 +462,22 @@ private:
         }
 
         expectClean (total, "A/B toggling");
+    }
+
+    void testOriginalAttachedWhilePlaying()
+    {
+        beginTest ("AuditCallback: an original attached mid-song joins and crossfades");
+        Harness harness;
+        harness.addOriginal();
+        auto original = std::move (harness.sources.original);
+        PlaybackEngine engine;
+        engine.prepare (44100.0, 512);
+        expect (engine.load (std::move (harness.sources)));
+        engine.play();
+        expectClean (harness.run (engine, 20, 480), "before");
+        expect (engine.attachOriginal (std::move (original)));
+        engine.setOriginalSelected (true);
+        expectClean (harness.run (engine, 60, 480), "joining and crossfading");
     }
 
     void testLoopAndEnd()
