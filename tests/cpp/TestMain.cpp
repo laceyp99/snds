@@ -1,11 +1,14 @@
 #include <juce_core/juce_core.h>
 
 #include "SongFixtures.h"
+#include "app/AsyncTask.h"
 
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
 #include <windows.h>
+
+#include <crtdbg.h>
 
 #include <algorithm>
 #include <atomic>
@@ -347,6 +350,46 @@ int runFakePrepare (const char* executable)
     return 2;
 }
 
+//==============================================================================
+// AsyncTaskTests starts this process to see it exit while task threads are idle, and with `hung` also while
+// 20 jobs never end. Without `hung`, a debug build prints any heap block still in use at exit (a hung job
+// has to keep its own).
+int runExitWithTasks (bool hung)
+{
+    const snds::Dispatcher dropResult = [] (std::function<void()>) {};
+
+    // Destroyed after main() returns, when other statics may be gone already.
+    static struct AtExit
+    {
+        ~AtExit()
+        {
+            snds::AsyncTask<int> ([] (std::function<void()>) {}, [] { return 1; }, [] (int) {});
+        }
+    } atExit;
+
+    if (! hung)
+    {
+        _CrtSetReportMode (_CRT_WARN, _CRTDBG_MODE_FILE);
+        _CrtSetReportFile (_CRT_WARN, _CRTDBG_FILE_STDERR);
+    }
+
+    if (hung)
+        for (int i = 0; i < 20; ++i)
+            snds::AbandonableTask<int> (dropResult, [] { return juce::Thread::sleep (120000), 1; }, [] (int) {});
+
+    {
+        std::vector<std::unique_ptr<snds::AsyncTask<int>>> tasks;
+
+        for (int i = 0; i < 4; ++i)
+            tasks.push_back (std::make_unique<snds::AsyncTask<int>> (
+                dropResult, [] { return juce::Thread::sleep (50), 1; }, [] (int) {}));
+    }
+
+    juce::Thread::sleep (50); // the four threads are idle now
+    std::cout << "done" << std::endl;
+    return 0;
+}
+
 bool isFakeWorkerInvocation (int argc, char* argv[])
 {
     // python -I -m snds_worker readiness
@@ -368,6 +411,9 @@ int main (int argc, char* argv[])
             sleepForever();
             return 0;
         }
+
+        if (command == "exit-with-idle-tasks" || command == "exit-with-hung-tasks")
+            return runExitWithTasks (command == "exit-with-hung-tasks");
 
         return runFakeWorker();
     }

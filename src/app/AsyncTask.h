@@ -1,15 +1,17 @@
 #pragma once
 
+#include "app/TaskThreads.h"
+
 #include <juce_events/juce_events.h>
 
 #include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <functional>
+#include <latch>
 #include <memory>
 #include <mutex>
 #include <optional>
-#include <thread>
 
 namespace snds
 {
@@ -21,9 +23,9 @@ inline Dispatcher messageThreadDispatcher()
     return [] (std::function<void()> work) { juce::MessageManager::callAsync (std::move (work)); };
 }
 
-/** Runs `work` on its own thread and delivers its result through the dispatcher. Destroying the
-    object waits for `work` to return and guarantees `done` is not called afterwards, so `done`
-    may capture the owner. `work` should be bounded; it cannot be interrupted.
+/** Runs `work` on a background thread (see runOnTaskThread) and delivers its result through the
+    dispatcher. Destroying the object waits for `work` to return and guarantees `done` is not called
+    afterwards, so `done` may capture the owner. `work` should be bounded; it cannot be interrupted.
 */
 template <typename Result>
 class AsyncTask
@@ -32,23 +34,32 @@ public:
     AsyncTask (Dispatcher dispatcher, std::function<Result()> work, std::function<void (Result)> done)
         : alive (std::make_shared<std::atomic<bool>> (true))
     {
-        thread = std::thread (
+        auto job =
             [alive = alive, dispatcher = std::move (dispatcher), work = std::move (work), done = std::move (done)]
+        {
+            auto result = work();
+            dispatcher (
+                [alive, done, result = std::move (result)]() mutable
+                {
+                    if (*alive)
+                        done (std::move (result));
+                });
+        };
+
+        // Everything the job captured is gone before the destructor returns.
+        runOnTaskThread (
+            [job = std::optional (std::move (job)), ended = ended]() mutable
             {
-                auto result = work();
-                dispatcher (
-                    [alive, done, result = std::move (result)]() mutable
-                    {
-                        if (*alive)
-                            done (std::move (result));
-                    });
+                (*job)();
+                job.reset();
+                ended->count_down();
             });
     }
 
     ~AsyncTask()
     {
         *alive = false;
-        thread.join();
+        ended->wait();
     }
 
     AsyncTask (const AsyncTask&) = delete;
@@ -56,11 +67,11 @@ public:
 
 private:
     std::shared_ptr<std::atomic<bool>> alive;
-    std::thread thread;
+    std::shared_ptr<std::latch> ended = std::make_shared<std::latch> (1);
 };
 
 /** An AsyncTask for work that can hang, such as asking an unreachable network share about a file
-    (Windows takes about 21 seconds to give up). Destroying the object returns at once: the thread is
+    (Windows takes about 21 seconds to give up). Destroying the object returns at once: the job is
     left to finish alone and its result is dropped, so `work` must own everything it uses. `done` is
     never called after destruction and may capture the owner. The dispatcher must queue its closure,
     not run it on the spot.
@@ -72,7 +83,7 @@ public:
     AbandonableTask (Dispatcher dispatcher, std::function<Result()> work, std::function<void (Result)> done)
         : state (std::make_shared<State>())
     {
-        std::thread (
+        runOnTaskThread (
             [state = state, dispatcher = std::move (dispatcher), work = std::move (work), done = std::move (done)]
             {
                 auto result = work();
@@ -91,8 +102,7 @@ public:
                         if (auto delivered = state->take())
                             done (std::move (*delivered));
                     });
-            })
-            .detach();
+            });
     }
 
     ~AbandonableTask()
