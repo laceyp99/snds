@@ -54,10 +54,14 @@ since the first release are additive.
   - `compute`: `torch_build` (`"cpu"` | `"cuda"`), `torch_cuda_version`, `cpu_available` (a small
     CPU computation worked; otherwise the problem `cpu_unavailable`), `cuda_available` (the
     driver and device are visible), `cuda_healthy` (a small kernel plus synchronize ran in a
-    throwaway child process within 45 s), `cuda_device`, `cuda_check_ms`, `cuda_error` (why it is
+    throwaway child process), `cuda_device`, `cuda_check_ms`, `cuda_error` (why it is
     unavailable or unhealthy; absent when fine) and `device`. **`device` (`"cuda"` | `"cpu"`) is
     what `compute.preference: "auto"` resolves to for `prepare`: `"cuda"` only when
     `cuda_healthy`.** A CUDA failure never makes the worker "not ready"; it falls back to CPU.
+    With a CUDA build the child process runs while the worker imports the packages. It is killed
+    if it is still running 45 s after the imports finish. `cuda_check_ms` runs from the child's
+    start until its result is read, so it includes the imports it overlaps; it is absent when
+    `cuda_available` is false.
   - `model` (htdemucs) and `bpm_model` (beat_this `small0`) have the same shape: `name`, `path`,
     `present`, `size_bytes`, `expected_size_bytes`, `expected_sha256`, `sha256_checked`, `sha256`
     (the measured full-file hash, when computed), `verified` (size and SHA-256 match), plus

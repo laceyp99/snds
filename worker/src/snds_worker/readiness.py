@@ -8,6 +8,7 @@ pinned size and SHA-256. It is read-only: it creates no directories and writes n
 
 from __future__ import annotations
 
+import contextlib
 import importlib
 import json
 import platform
@@ -46,6 +47,7 @@ torch.cuda.synchronize()
 print(json.dumps({"ok": bool(torch.isfinite(y).item())}))
 """
 CUDA_PROBE_TIMEOUT_SECONDS = 45.0
+CUDA_PROBE_KILL_WAIT_SECONDS = 5.0
 
 
 def _package_versions(problems: list[dict[str, str]]) -> dict[str, str | None]:
@@ -81,42 +83,93 @@ def _import_packages(versions: Mapping[str, str | None], problems: list[dict[str
             )
 
 
-def probe_cuda(timeout: float = CUDA_PROBE_TIMEOUT_SECONDS) -> dict[str, Any]:
+def _is_cuda_build(torch_version: str | None) -> bool:
+    """Whether an installed version such as "2.1.2+cu121" names a CUDA build of torch. CPU builds
+    are "2.1.2+cpu" or, from PyPI on Windows, a plain "2.1.2"."""
+    return "+cu" in (torch_version or "")
+
+
+class CudaProbe:
     """Runs a small CUDA kernel in a throwaway process, so that a wedged driver is killed when
     the timeout expires instead of hanging the readiness check.
 
-    Returns {"ok": bool, "ms": int} plus "error" when not ok.
+    start() does not wait, so the process can run while this one imports the packages. Leaving the
+    context kills the process if it is still running.
     """
-    started = time.monotonic()
-    try:
-        run = subprocess.run(
-            [sys.executable, "-I", "-c", _CUDA_PROBE],
-            capture_output=True,
-            text=True,
-            timeout=timeout,
-            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
-            stdin=subprocess.DEVNULL,
-            check=False,
-        )
-    except subprocess.TimeoutExpired:
-        return {"ok": False, "ms": round(timeout * 1000), "error": f"timed out after {timeout:g} s"}
-    except OSError as error:
-        return {"ok": False, "ms": 0, "error": f"{type(error).__name__}: {error}"}
 
-    elapsed = round((time.monotonic() - started) * 1000)
-    if run.returncode == 0:
+    def __init__(self) -> None:
+        self._process: subprocess.Popen[str] | None = None
+        self._start_error: str | None = None
+        self._started = 0.0
+
+    def __enter__(self) -> CudaProbe:
+        return self
+
+    def __exit__(self, *_exc: object) -> None:
+        if self._process is None:
+            return
+        if self._process.poll() is None:
+            self._process.kill()
+        # Reaps the process and closes its pipes. Bounded, because a process stuck inside the
+        # driver may not die at once.
+        with contextlib.suppress(subprocess.TimeoutExpired):
+            self._process.communicate(timeout=CUDA_PROBE_KILL_WAIT_SECONDS)
+
+    def start(self) -> None:
+        self._started = time.monotonic()
         try:
-            if json.loads(run.stdout.strip().splitlines()[-1]).get("ok") is True:
-                return {"ok": True, "ms": elapsed}
-        except (ValueError, IndexError):
-            pass
-        return {"ok": False, "ms": elapsed, "error": "the CUDA kernel produced a wrong result"}
+            self._process = subprocess.Popen(
+                [sys.executable, "-I", "-c", _CUDA_PROBE],
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                errors="replace",
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        except OSError as error:
+            self._start_error = f"{type(error).__name__}: {error}"
 
-    lines = [line for line in run.stderr.strip().splitlines() if line.strip()]
-    return {"ok": False, "ms": elapsed, "error": lines[-1] if lines else f"exit {run.returncode}"}
+    def _elapsed_ms(self) -> int:
+        return round((time.monotonic() - self._started) * 1000)
+
+    def result(self) -> dict[str, Any]:
+        """Waits for the kernel, starting it first if start() was not called.
+
+        The timeout counts from this call, so time spent importing packages after start() does not
+        use it up. Returns {"ok": bool, "ms": int} plus "error" when not ok; "ms" is the time from
+        the start of the process until its result was read.
+        """
+        if self._process is None and self._start_error is None:
+            self.start()
+        if self._process is None:
+            return {"ok": False, "ms": 0, "error": self._start_error}
+
+        timeout = CUDA_PROBE_TIMEOUT_SECONDS
+        try:
+            stdout, stderr = self._process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            return {
+                "ok": False,
+                "ms": self._elapsed_ms(),
+                "error": f"timed out after {timeout:g} s",
+            }
+
+        elapsed = self._elapsed_ms()
+        if self._process.returncode == 0:
+            try:
+                if json.loads(stdout.strip().splitlines()[-1]).get("ok") is True:
+                    return {"ok": True, "ms": elapsed}
+            except (ValueError, IndexError):
+                pass
+            return {"ok": False, "ms": elapsed, "error": "the CUDA kernel produced a wrong result"}
+
+        lines = [line for line in stderr.strip().splitlines() if line.strip()]
+        error = lines[-1] if lines else f"exit {self._process.returncode}"
+        return {"ok": False, "ms": elapsed, "error": error}
 
 
-def _compute(check_cuda: bool) -> dict[str, Any]:
+def _compute(cuda_probe: CudaProbe | None) -> dict[str, Any]:
     info: dict[str, Any] = {
         "torch_build": None,
         "torch_cuda_version": None,
@@ -148,8 +201,8 @@ def _compute(check_cuda: bool) -> dict[str, Any]:
         except Exception as error:  # a broken driver means CPU fallback, not "not ready"
             info["cuda_error"] = f"{type(error).__name__}: {error}"
 
-    if info["cuda_available"] and check_cuda:
-        probe = probe_cuda()
+    if info["cuda_available"] and cuda_probe is not None:
+        probe = cuda_probe.result()
         info["cuda_healthy"] = probe["ok"]
         info["cuda_check_ms"] = probe["ms"]
         if not probe["ok"]:
@@ -290,8 +343,12 @@ def check(environ: Mapping[str, str] | None = None, *, check_cuda: bool = True) 
         problems.append(problem("home_unavailable", str(error)))
 
     versions = _package_versions(problems)
-    _import_packages(versions, problems)
-    compute = _compute(check_cuda)
+    with CudaProbe() as probe:
+        # Importing torch takes seconds here and in the probe, so a CUDA build does both at once.
+        if check_cuda and _is_cuda_build(versions["torch"]):
+            probe.start()
+        _import_packages(versions, problems)
+        compute = _compute(probe if check_cuda else None)
     if not compute["cpu_available"] and "torch" in sys.modules:
         problems.append(problem("cpu_unavailable", "PyTorch cannot run a CPU computation."))
     model_info = _model(paths, problems)
